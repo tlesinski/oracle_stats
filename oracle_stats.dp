@@ -1,0 +1,1272 @@
+[DIRPCK] DIRPCK_20261203_145220_
+DIRPCK_20261203_145220_[FILE] 01_grants.sql
+DIRPCK_20261203_145220_[SIZE] 1509
+DIRPCK_20261203_145220_[BEGIN]
+-- As SYS in the target PDB (or non-CDB): @01_grants.sql STATS_DIAG
+-- The destination must be an existing dedicated schema with a tablespace quota.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define on
+define sc_owner = &1
+
+grant create session, create table, create view, create procedure to &sc_owner;
+grant select on sys.dba_tables to &sc_owner;
+grant select on sys.dba_users to &sc_owner;
+grant select on sys.dba_external_tables to &sc_owner;
+grant select on sys.dba_tab_statistics to &sc_owner;
+grant select on sys.dba_tab_modifications to &sc_owner;
+grant select on sys.dba_ind_statistics to &sc_owner;
+grant select on sys.dba_indexes to &sc_owner;
+grant select on sys.dba_ind_partitions to &sc_owner;
+grant select on sys.dba_ind_subpartitions to &sc_owner;
+grant select on sys.dba_tab_columns to &sc_owner;
+grant select on sys.dba_part_col_statistics to &sc_owner;
+grant select on sys.dba_subpart_col_statistics to &sc_owner;
+grant select on sys.dba_tab_subpartitions to &sc_owner;
+grant select on sys.dba_tab_stat_prefs to &sc_owner;
+grant select on sys.dba_tab_stats_history to &sc_owner;
+grant select on sys.dba_optstat_operations to &sc_owner;
+grant select on sys.dba_autotask_client to &sc_owner;
+grant select on sys.dba_autotask_window_clients to &sc_owner;
+grant select on sys.dba_auto_stat_executions to &sc_owner;
+grant execute on sys.dbms_stats to &sc_owner;
+
+-- Optional for 06_scheduler.sql:
+-- grant create job to STATS_DIAG;
+
+undefine sc_owner
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 01_system_stats_grant.sql
+DIRPCK_20261203_145220_[SIZE] 356
+DIRPCK_20261203_145220_[BEGIN]
+-- Optional. As SYS after install.sql, in the same container:
+-- @01_system_stats_grant.sql STATS_DIAG
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define on
+define sc_owner = &1
+
+grant gather_system_statistics to &sc_owner;
+grant gather_system_statistics to package &sc_owner..pkg_stats_check;
+
+undefine sc_owner
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 02_tables.sql
+DIRPCK_20261203_145220_[SIZE] 5950
+DIRPCK_20261203_145220_[BEGIN]
+
+create table stats_check_settings (
+    settings_id number primary key check (settings_id = 1),
+    history_days number(4) not null check (history_days between 1 and 3650),
+    event_limit number(5) not null check (event_limit between 1 and 10000),
+    dml_pct number not null check (dml_pct > 0),
+    row_gap_pct number not null check (row_gap_pct > 0)
+);
+
+insert into stats_check_settings values (1, 14, 100, 25, 30);
+
+create table stats_check_exclusions (
+    owner_name varchar2(128 byte) not null,
+    table_name varchar2(128 byte),
+    reason varchar2(1000 char),
+    constraint sc_exclusion_uq unique (owner_name, table_name)
+);
+
+create table stats_check_rules (
+    check_code varchar2(40 byte) primary key,
+    enabled char(1) default 'Y' not null check (enabled in ('Y','N')),
+    severity varchar2(8 byte) not null check (severity in ('INFO','WARNING','CRITICAL')),
+    recommendation varchar2(1000 char)
+);
+
+insert into stats_check_rules values ('MISSING_STATS', 'Y', 'INFO', 'Verify the object has data and needs published optimizer statistics.');
+insert into stats_check_rules values ('GLOBAL_STATS_MISSING', 'Y', 'INFO', 'Verify table-level statistics and the intended granularity before gathering.');
+insert into stats_check_rules values ('STALE_STATS', 'Y', 'WARNING', 'Review the collection policy and verify the stale flag after the next maintenance window.');
+insert into stats_check_rules values ('STATS_LOCKED', 'Y', 'INFO', 'Confirm the lock matches the maintenance policy.');
+insert into stats_check_rules values ('LOCKED_STALE_STATS', 'Y', 'INFO', 'Confirm that preserving locked statistics despite changes is intentional.');
+insert into stats_check_rules values ('DML_ACTIVITY', 'Y', 'INFO', 'Review DML volume relative to the stored row estimate.');
+insert into stats_check_rules values ('ROW_ESTIMATE_GAP', 'N', 'INFO', 'Compare collection dates, granularity and sampling before interpreting the estimates.');
+insert into stats_check_rules values ('INDEX_STATS_MISSING', 'Y', 'INFO', 'Check index type, usability and whether it has entries.');
+insert into stats_check_rules values ('INDEX_STATS_STALE', 'Y', 'WARNING', 'Review the Oracle stale flag, index usability and collection policy.');
+insert into stats_check_rules values ('INDEX_STATS_LOCKED', 'Y', 'INFO', 'Confirm the index statistics lock is intentional.');
+insert into stats_check_rules values ('COLUMN_STATS_MISSING', 'Y', 'INFO', 'Check the datatype, collection policy and whether the object has data.');
+insert into stats_check_rules values ('COLUMN_STATS', 'Y', 'INFO', null);
+insert into stats_check_rules values ('HISTOGRAM', 'Y', 'INFO', 'Review histogram relevance against workload and plans.');
+insert into stats_check_rules values ('TABLE_PREFERENCE', 'Y', 'INFO', null);
+insert into stats_check_rules values ('GLOBAL_PREFERENCE', 'Y', 'INFO', null);
+insert into stats_check_rules values ('INCREMENTAL_STATE', 'Y', 'INFO', 'Review maintenance policy and synopsis coverage if required.');
+insert into stats_check_rules values ('INCREMENTAL_SYNOPSIS', 'Y', 'INFO', null);
+insert into stats_check_rules values ('AUTO_WINDOW', 'Y', 'INFO', null);
+insert into stats_check_rules values ('STATS_HISTORY', 'Y', 'INFO', null);
+insert into stats_check_rules values ('STATS_OPERATION', 'Y', 'INFO', null);
+insert into stats_check_rules values ('AUTO_CLIENT', 'Y', 'INFO', null);
+insert into stats_check_rules values ('AUTO_EXECUTION', 'Y', 'INFO', null);
+insert into stats_check_rules values ('SYSTEM_STAT', 'Y', 'INFO', null);
+
+create table stats_check_runs (
+    run_id number generated always as identity primary key,
+    check_scope varchar2(24 byte) not null,
+    requested_owner varchar2(128 byte),
+    requested_table varchar2(128 byte),
+    detail_mode char(1),
+    container_name varchar2(128 byte),
+    requested_by varchar2(128 byte) not null,
+    started_at timestamp with time zone not null,
+    finished_at timestamp with time zone,
+    status varchar2(10 byte) not null check (status in ('RUNNING','COMPLETE','PARTIAL','FAILED')),
+    result_count number default 0 not null,
+    error_count number default 0 not null
+);
+
+create table stats_check_results (
+    result_id number generated always as identity primary key,
+    run_id number not null references stats_check_runs(run_id) on delete cascade,
+    check_code varchar2(40 byte) not null,
+    severity varchar2(8 byte) not null check (severity in ('INFO','WARNING','CRITICAL','ERROR')),
+    object_type varchar2(24 byte) not null,
+    owner_name varchar2(128 byte),
+    table_name varchar2(128 byte),
+    partition_name varchar2(128 byte),
+    subpartition_name varchar2(128 byte),
+    index_owner varchar2(128 byte),
+    index_name varchar2(128 byte),
+    column_name varchar2(128 byte),
+    observed_date date,
+    observed_at timestamp with time zone,
+    metric_value number,
+    detail varchar2(4000 byte),
+    recommendation varchar2(1000 char)
+);
+
+create index sc_results_run_ix on stats_check_results(run_id, severity, result_id);
+create index sc_runs_started_ix on stats_check_runs(started_at);
+commit;
+
+create or replace view v_stats_check_targets as
+select t.owner, t.table_name, t.partitioned
+from sys.dba_tables t
+join sys.dba_users u on u.username = t.owner and u.oracle_maintained = 'N'
+where t.temporary = 'N'
+  and t.nested = 'NO'
+  and t.secondary = 'N'
+  and (t.iot_type is null or t.iot_type = 'IOT')
+  and nvl(t.dropped, 'NO') = 'NO'
+  and not exists (
+      select 1 from sys.dba_external_tables x
+      where x.owner = t.owner and x.table_name = t.table_name
+  )
+  and not exists (
+      select 1 from stats_check_exclusions x
+      where x.owner_name = t.owner
+        and (x.table_name is null or x.table_name = t.table_name)
+  )
+  and (t.owner <> sys_context('USERENV', 'CURRENT_USER')
+       or t.table_name not in ('STATS_CHECK_SETTINGS', 'STATS_CHECK_EXCLUSIONS',
+                               'STATS_CHECK_RULES', 'STATS_CHECK_RUNS', 'STATS_CHECK_RESULTS'));
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 03_package_spec.sql
+DIRPCK_20261203_145220_[SIZE] 1131
+DIRPCK_20261203_145220_[BEGIN]
+create or replace package pkg_stats_check authid definer as
+    procedure check_database(p_detail in varchar2 default 'N');
+    procedure check_schema(p_owner in varchar2, p_detail in varchar2 default 'N');
+    procedure check_table(p_owner in varchar2, p_table in varchar2);
+    procedure check_partitions(p_owner in varchar2, p_table in varchar2);
+    procedure check_subpartitions(p_owner in varchar2, p_table in varchar2);
+    procedure check_indexes(p_owner in varchar2, p_table in varchar2);
+    procedure check_columns(p_owner in varchar2, p_table in varchar2);
+    procedure check_histograms(p_owner in varchar2, p_table in varchar2);
+    procedure check_preferences(p_owner in varchar2, p_table in varchar2);
+    procedure check_incremental(p_owner in varchar2, p_table in varchar2);
+    procedure check_locked_stats(p_owner in varchar2, p_table in varchar2);
+    procedure check_history(p_owner in varchar2 default null, p_table in varchar2 default null);
+    procedure check_auto_stats;
+    procedure check_system_stats;
+    function last_run_id return number;
+end pkg_stats_check;
+/
+show errors package pkg_stats_check
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 04_package_body.sql
+DIRPCK_20261203_145220_[SIZE] 34560
+DIRPCK_20261203_145220_[BEGIN]
+
+create or replace package body pkg_stats_check as
+    g_last_run_id number;
+
+    function last_run_id return number is
+    begin
+        return g_last_run_id;
+    end last_run_id;
+
+    procedure run_check(p_scope in varchar2, p_owner in varchar2 default null,
+                        p_table in varchar2 default null, p_detail in varchar2 default 'N') is
+        pragma autonomous_transaction;
+        l_scope constant varchar2(24) := p_scope;
+        l_owner varchar2(128);
+        l_table varchar2(128);
+        l_run number;
+        l_settings stats_check_settings%rowtype;
+        l_since timestamp with time zone;
+        l_event_limit pls_integer;
+        l_found number;
+        l_count number;
+        l_errors pls_integer := 0;
+        l_completed pls_integer := 0;
+        l_error varchar2(4000);
+
+        function rule_enabled(p_code in varchar2) return boolean is
+            l_enabled number;
+        begin
+            select count(*) into l_enabled from stats_check_rules
+            where check_code = p_code and enabled = 'Y';
+            return l_enabled = 1;
+        end rule_enabled;
+
+        procedure emit(p_code in varchar2, p_type in varchar2, p_detail in varchar2,
+                       p_metric in number default null) is
+        begin
+            insert into stats_check_results (
+                run_id, check_code, severity, recommendation, object_type, detail, metric_value)
+            select l_run, check_code, severity, recommendation, p_type, p_detail, p_metric
+            from stats_check_rules where check_code = p_code and enabled = 'Y';
+        end emit;
+
+        procedure record_error(p_phase in varchar2, p_error in varchar2) is
+        begin
+            insert into stats_check_results (
+                run_id, check_code, severity, object_type, owner_name, table_name, detail, recommendation)
+            values (
+                l_run, 'CHECK_ERROR', 'ERROR', p_phase, l_owner, l_table, p_error,
+                'Review the Oracle error, dictionary privileges and release compatibility.');
+            l_errors := l_errors + 1;
+        end record_error;
+
+        procedure finish_run(p_status in varchar2) is
+        begin
+            select count(*) into l_count from stats_check_results where run_id = l_run;
+            update stats_check_runs set status = p_status, finished_at = systimestamp,
+                result_count = l_count, error_count = l_errors where run_id = l_run;
+            commit;
+        end finish_run;
+
+        procedure check_phase(p_phase in varchar2) is
+            l_phase constant varchar2(24) := p_phase;
+            l_incremental varchar2(4000);
+            l_inc_level varchar2(4000);
+            l_inc_stale varchar2(4000);
+            l_system_status varchar2(4000);
+            l_start date;
+            l_stop date;
+            l_value number;
+            l_phase_error varchar2(4000);
+        begin
+            savepoint sc_phase;
+            case l_phase
+            when 'TABLE_STATS' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, s.object_type,
+                       t.owner, t.table_name, s.partition_name, s.subpartition_name,
+                       s.last_analyzed, s.num_rows,
+                       'Rows=' || s.num_rows || '; stale=' || s.stale_stats ||
+                       '; global_stats=' || s.global_stats || '; lock=' || s.stattype_locked
+                from v_stats_check_targets t
+                join sys.dba_tab_statistics s on s.owner = t.owner and s.table_name = t.table_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and nvl(s.scope, 'SHARED') = 'SHARED'
+                  and (l_scope not in ('PARTITIONS','SUBPARTITIONS')
+                       or s.object_type = case l_scope when 'PARTITIONS' then 'PARTITION' else 'SUBPARTITION' end)
+                  and (
+                      (l_scope <> 'LOCKED_STATS' and s.last_analyzed is null and s.num_rows is null
+                       and r.check_code = case when t.partitioned = 'YES' and s.object_type = 'TABLE'
+                                               then 'GLOBAL_STATS_MISSING' else 'MISSING_STATS' end)
+                      or (l_scope <> 'LOCKED_STATS' and s.last_analyzed is not null and s.stale_stats = 'YES'
+                          and r.check_code = case when s.stattype_locked is null then 'STALE_STATS'
+                                                 else 'LOCKED_STALE_STATS' end)
+                      or (r.check_code = 'STATS_LOCKED' and s.stattype_locked is not null)
+                  );
+            when 'DML' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, s.object_type,
+                       t.owner, t.table_name, s.partition_name, s.subpartition_name,
+                       m.timestamp,
+                       round(100 * (nvl(m.inserts,0) + nvl(m.updates,0) + nvl(m.deletes,0))
+                             / nullif(s.num_rows,0), 2),
+                       'Approximate monitored DML; inserts=' || m.inserts ||
+                       '; updates=' || m.updates || '; deletes=' || m.deletes ||
+                       '; stored rows=' || s.num_rows
+                from v_stats_check_targets t
+                join sys.dba_tab_statistics s on s.owner = t.owner and s.table_name = t.table_name
+                join sys.dba_tab_modifications m on m.table_owner = s.owner and m.table_name = s.table_name
+                    and decode(m.partition_name, s.partition_name, 1, 0) = 1
+                    and decode(m.subpartition_name, s.subpartition_name, 1, 0) = 1
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and r.check_code = 'DML_ACTIVITY'
+                  and (l_scope not in ('PARTITIONS','SUBPARTITIONS')
+                       or s.object_type = case l_scope when 'PARTITIONS' then 'PARTITION' else 'SUBPARTITION' end)
+                  and s.num_rows > 0 and nvl(m.truncated, 'NO') = 'NO'
+                  and m.timestamp >= s.last_analyzed
+                  and 100 * (nvl(m.inserts,0) + nvl(m.updates,0) + nvl(m.deletes,0))
+                      >= l_settings.dml_pct * s.num_rows;
+            when 'ROW_GAP' then
+                if rule_enabled('ROW_ESTIMATE_GAP') then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'TABLE',
+                       t.owner, t.table_name, g.last_analyzed,
+                       round(100 * abs(sum(p.num_rows) - g.num_rows) / nullif(g.num_rows, 0), 2),
+                       'Global estimate=' || g.num_rows || '; sum of partition estimates=' || sum(p.num_rows)
+                from v_stats_check_targets t
+                join sys.dba_tab_statistics g on g.owner = t.owner and g.table_name = t.table_name
+                    and g.object_type = 'TABLE'
+                join sys.dba_tab_statistics p on p.owner = t.owner and p.table_name = t.table_name
+                    and p.object_type = 'PARTITION'
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and r.check_code = 'ROW_ESTIMATE_GAP'
+                  and g.num_rows > 0 and g.stale_stats = 'NO' and g.user_stats = 'NO'
+                group by t.owner, t.table_name, g.last_analyzed, g.num_rows,
+                         r.check_code, r.severity, r.recommendation
+                having count(*) = count(case when p.num_rows is not null and p.stale_stats = 'NO'
+                                      and p.user_stats = 'NO'
+                                      and trunc(p.last_analyzed) = trunc(g.last_analyzed) then 1 end)
+                   and 100 * abs(sum(p.num_rows) - g.num_rows) >= l_settings.row_gap_pct * g.num_rows;
+            end if;
+            when 'INDEXES' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, index_owner, index_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation,
+                       case when s.object_type = 'INDEX' then 'INDEX' else 'INDEX_' || s.object_type end,
+                       t.owner, t.table_name, s.partition_name, s.subpartition_name,
+                       s.owner, s.index_name, s.last_analyzed, s.num_rows,
+                       i.index_type || '; status=' || case s.object_type
+                           when 'INDEX' then i.status when 'PARTITION' then ip.status else isp.status end ||
+                       '; visibility=' || i.visibility || '; stale=' || s.stale_stats ||
+                       '; lock=' || s.stattype_locked || '; distinct keys=' || s.distinct_keys
+                from v_stats_check_targets t
+                join sys.dba_ind_statistics s on s.table_owner = t.owner and s.table_name = t.table_name
+                join sys.dba_indexes i on i.owner = s.owner and i.index_name = s.index_name
+                left join sys.dba_ind_partitions ip on s.object_type = 'PARTITION'
+                    and ip.index_owner = s.owner and ip.index_name = s.index_name
+                    and ip.partition_name = s.partition_name
+                left join sys.dba_ind_subpartitions isp on s.object_type = 'SUBPARTITION'
+                    and isp.index_owner = s.owner and isp.index_name = s.index_name
+                    and isp.subpartition_name = s.subpartition_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and i.index_type in ('NORMAL','NORMAL/REV','BITMAP','FUNCTION-BASED NORMAL',
+                                       'FUNCTION-BASED NORMAL/REV','FUNCTION-BASED BITMAP','IOT - TOP')
+                  and nvl(s.scope, 'SHARED') = 'SHARED'
+                  and (
+                      (r.check_code = 'INDEX_STATS_LOCKED' and s.stattype_locked is not null)
+                      or (l_scope <> 'LOCKED_STATS' and (case s.object_type
+                              when 'INDEX' then i.status when 'PARTITION' then ip.status else isp.status
+                           end) in ('VALID','USABLE','N/A')
+                          and i.visibility = 'VISIBLE'
+                          and ((r.check_code = 'INDEX_STATS_MISSING' and s.last_analyzed is null
+                                and s.num_rows is null)
+                               or (r.check_code = 'INDEX_STATS_STALE' and s.stattype_locked is null
+                                   and s.last_analyzed is not null and s.stale_stats = 'YES')))
+                  );
+            when 'COLUMNS' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, column_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'TABLE',
+                       t.owner, t.table_name, null, null, s.column_name,
+                       s.last_analyzed,
+                       case when r.check_code = 'HISTOGRAM' then s.num_buckets else s.num_distinct end,
+                       case when r.check_code = 'HISTOGRAM' then
+                           s.histogram || '; buckets=' || s.num_buckets
+                       else 'NDV=' || s.num_distinct || '; nulls=' || s.num_nulls ||
+                            '; sample=' || s.sample_size
+                       end
+                from v_stats_check_targets t
+                join sys.dba_tab_columns s on s.owner = t.owner and s.table_name = t.table_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and (
+                      (l_scope <> 'COLUMNS' and r.check_code = 'HISTOGRAM'
+                       and s.histogram <> 'NONE')
+                      or (l_scope <> 'HISTOGRAMS' and r.check_code =
+                          case when s.last_analyzed is null and s.num_distinct is null
+                               then 'COLUMN_STATS_MISSING' else 'COLUMN_STATS' end)
+                  );
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, column_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'PARTITION',
+                       t.owner, t.table_name, s.partition_name, null, s.column_name,
+                       s.last_analyzed,
+                       case when r.check_code = 'HISTOGRAM' then s.num_buckets else s.num_distinct end,
+                       case when r.check_code = 'HISTOGRAM' then
+                           s.histogram || '; buckets=' || s.num_buckets || '; notes=' || s.notes
+                       else 'NDV=' || s.num_distinct || '; nulls=' || s.num_nulls ||
+                            '; sample=' || s.sample_size || '; notes=' || s.notes
+                       end
+                from v_stats_check_targets t
+                join sys.dba_part_col_statistics s on s.owner = t.owner and s.table_name = t.table_name
+                join sys.dba_tab_columns c on c.owner = s.owner
+                    and c.table_name = s.table_name and c.column_name = s.column_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and (
+                      (l_scope <> 'COLUMNS' and r.check_code = 'HISTOGRAM'
+                       and s.histogram <> 'NONE' and nvl(s.notes, '-') not like '%HIST_FOR_INCREM_STATS%')
+                      or (l_scope <> 'HISTOGRAMS' and r.check_code =
+                          case when s.last_analyzed is null and s.num_distinct is null
+                               then 'COLUMN_STATS_MISSING' else 'COLUMN_STATS' end)
+                  );
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, subpartition_name, column_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'SUBPARTITION',
+                       t.owner, t.table_name, p.partition_name, s.subpartition_name, s.column_name,
+                       s.last_analyzed,
+                       case when r.check_code = 'HISTOGRAM' then s.num_buckets else s.num_distinct end,
+                       case when r.check_code = 'HISTOGRAM' then
+                           s.histogram || '; buckets=' || s.num_buckets || '; notes=' || s.notes
+                       else 'NDV=' || s.num_distinct || '; nulls=' || s.num_nulls ||
+                            '; sample=' || s.sample_size || '; notes=' || s.notes
+                       end
+                from v_stats_check_targets t
+                join sys.dba_subpart_col_statistics s on s.owner = t.owner and s.table_name = t.table_name
+                join sys.dba_tab_columns c on c.owner = s.owner
+                    and c.table_name = s.table_name and c.column_name = s.column_name
+                join sys.dba_tab_subpartitions p on p.table_owner = s.owner
+                    and p.table_name = s.table_name and p.subpartition_name = s.subpartition_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and (
+                      (l_scope <> 'COLUMNS' and r.check_code = 'HISTOGRAM'
+                       and s.histogram <> 'NONE' and nvl(s.notes, '-') not like '%HIST_FOR_INCREM_STATS%')
+                      or (l_scope <> 'HISTOGRAMS' and r.check_code =
+                          case when s.last_analyzed is null and s.num_distinct is null
+                               then 'COLUMN_STATS_MISSING' else 'COLUMN_STATS' end)
+                  );
+            when 'PREFERENCES' then
+                if rule_enabled('GLOBAL_PREFERENCE') then
+                    for p in (select column_value as name from table(sys.odcivarchar2list(
+                        'ESTIMATE_PERCENT','METHOD_OPT','STALE_PERCENT','GRANULARITY','CASCADE',
+                        'DEGREE','NO_INVALIDATE','PUBLISH','INCREMENTAL','INCREMENTAL_LEVEL',
+                        'INCREMENTAL_STALENESS','APPROXIMATE_NDV_ALGORITHM',
+                        'PREFERENCE_OVERRIDES_PARAMETER','AUTO_STAT_EXTENSIONS','CONCURRENT')))
+                    loop
+                        emit('GLOBAL_PREFERENCE', 'PREFERENCE',
+                             p.name || '=' || sys.dbms_stats.get_prefs(p.name));
+                    end loop;
+                end if;
+
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'PREFERENCE',
+                       t.owner, t.table_name, p.preference_name || '=' || substr(p.preference_value, 1, 950)
+                from v_stats_check_targets t
+                join sys.dba_tab_stat_prefs p on p.owner = t.owner and p.table_name = t.table_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                  and r.check_code = 'TABLE_PREFERENCE';
+            when 'INCREMENTAL' then
+                if rule_enabled('INCREMENTAL_STATE') then
+                    l_incremental := sys.dbms_stats.get_prefs('INCREMENTAL');
+                    l_inc_level := sys.dbms_stats.get_prefs('INCREMENTAL_LEVEL');
+                    l_inc_stale := sys.dbms_stats.get_prefs('INCREMENTAL_STALENESS');
+                    insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'TABLE',
+                       t.owner, t.table_name,
+                           'INCREMENTAL=' || nvl(p.inc, l_incremental) ||
+                           '; INCREMENTAL_LEVEL=' || nvl(p.inc_level, l_inc_level) ||
+                           '; INCREMENTAL_STALENESS=' || nvl(p.inc_stale, l_inc_stale)
+                from v_stats_check_targets t
+                    left join (
+                        select owner, table_name,
+                               max(case when preference_name = 'INCREMENTAL' then preference_value end) inc,
+                               max(case when preference_name = 'INCREMENTAL_LEVEL' then preference_value end) inc_level,
+                               max(case when preference_name = 'INCREMENTAL_STALENESS' then preference_value end) inc_stale
+                        from sys.dba_tab_stat_prefs
+                        where preference_name in ('INCREMENTAL','INCREMENTAL_LEVEL','INCREMENTAL_STALENESS')
+                          and (l_owner is null or owner = l_owner)
+                          and (l_table is null or table_name = l_table)
+                        group by owner, table_name
+                    ) p on p.owner = t.owner and p.table_name = t.table_name
+                join stats_check_rules r on r.enabled = 'Y'
+                where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table)
+                      and r.check_code = 'INCREMENTAL_STATE'
+                      and (t.partitioned = 'YES' or nvl(p.inc, l_incremental) = 'TRUE'
+                           or nvl(p.inc_level, l_inc_level) = 'TABLE');
+                end if;
+            when 'INCREMENTAL_SYNOPSIS' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, partition_name, observed_date, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'PARTITION',
+                       t.owner, t.table_name, c.partition_name, max(c.last_analyzed), count(*),
+                       'Column rows with synopsis markers in DBA_PART_COL_STATISTICS.NOTES'
+                from v_stats_check_targets t
+                join sys.dba_part_col_statistics c on c.owner = t.owner and c.table_name = t.table_name
+                join stats_check_rules r on r.check_code = 'INCREMENTAL_SYNOPSIS' and r.enabled = 'Y'
+                where t.owner = l_owner and t.table_name = l_table
+                  and (c.notes like '%HYPERLOGLOG%' or c.notes like '%ADAPTIVE_SAMPLING%'
+                       or c.notes like '%INCREMENTAL%')
+                group by r.check_code, r.severity, r.recommendation, t.owner, t.table_name, c.partition_name;
+            when 'HISTORY' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    owner_name, table_name, observed_at, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'TABLE',
+                       h.owner, h.table_name, h.stats_update_time, 'Recorded table statistics update'
+                from (select h.owner, h.table_name, h.stats_update_time
+                  from v_stats_check_targets t
+                  join sys.dba_tab_stats_history h on h.owner = t.owner and h.table_name = t.table_name
+                  where (l_owner is null or t.owner = l_owner)
+                  and (l_table is null or t.table_name = l_table) and h.stats_update_time >= l_since
+                  order by h.stats_update_time desc, h.owner, h.table_name
+                  fetch first l_event_limit rows only) h
+                join stats_check_rules r on r.enabled = 'Y'
+                where r.check_code = 'STATS_HISTORY';
+            when 'OPERATIONS' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    observed_at, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'DATABASE',
+                       o.start_time, o.id,
+                       substr(o.operation || '; target=' || o.target || '; status=' || o.status, 1, 500)
+                from (select id, operation, target, status, start_time
+                  from sys.dba_optstat_operations where start_time >= l_since
+                  order by start_time desc, id desc fetch first l_event_limit rows only) o
+                join stats_check_rules r on r.enabled = 'Y'
+                where r.check_code = 'STATS_OPERATION';
+            when 'AUTO_CLIENT' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'AUTOTASK',
+                       null, client_name || '=' || status
+                from sys.dba_autotask_client
+                join stats_check_rules r on r.enabled = 'Y'
+                where r.check_code = 'AUTO_CLIENT'
+                  and client_name = 'auto optimizer stats collection';
+
+                if rule_enabled('AUTO_CLIENT') then
+                    emit('AUTO_CLIENT', 'AUTOTASK', 'AUTO_TASK_STATUS=' ||
+                         sys.dbms_stats.get_prefs('AUTO_TASK_STATUS') || '; AUTO_TASK_INTERVAL=' ||
+                         sys.dbms_stats.get_prefs('AUTO_TASK_INTERVAL'));
+                end if;
+            when 'AUTO_WINDOW' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type, observed_at, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'AUTOTASK', w.window_next_time,
+                       w.window_name || '; active=' || w.window_active ||
+                       '; autotask=' || w.autotask_status || '; optimizer_stats=' || w.optimizer_stats
+                from sys.dba_autotask_window_clients w
+                join stats_check_rules r on r.check_code = 'AUTO_WINDOW' and r.enabled = 'Y';
+            when 'AUTO_EXECUTION' then
+                insert into stats_check_results (
+                    run_id, check_code, severity, recommendation, object_type,
+                    observed_at, metric_value, detail)
+                select l_run, r.check_code, r.severity, r.recommendation, 'AUTOTASK',
+                       a.start_time, a.failed,
+                       a.origin || '; opid=' || a.opid || '; status=' || a.status ||
+                       '; completed=' || a.completed || '; timed out=' || a.timed_out
+                from (select origin, opid, status, start_time, failed, completed, timed_out
+                  from sys.dba_auto_stat_executions where start_time >= l_since
+                  order by start_time desc, opid desc fetch first l_event_limit rows only) a
+                join stats_check_rules r on r.enabled = 'Y'
+                where r.check_code = 'AUTO_EXECUTION';
+            when 'SYSTEM_STATS' then
+                if rule_enabled('SYSTEM_STAT') then
+                    for p in (select column_value as name from table(sys.odcivarchar2list(
+                        'CPUSPEEDNW','IOSEEKTIM','IOTFRSPEED','CPUSPEED','SREADTIM',
+                        'MREADTIM','MBRC','MAXTHR','SLAVETHR')))
+                    loop
+                        sys.dbms_stats.get_system_stats(l_system_status, l_start, l_stop,
+                                                       p.name, l_value);
+                        emit('SYSTEM_STAT', 'SYSTEM',
+                             p.name || '; status=' || l_system_status ||
+                             '; start=' || to_char(l_start, 'YYYY-MM-DD HH24:MI:SS') ||
+                             '; stop=' || to_char(l_stop, 'YYYY-MM-DD HH24:MI:SS'),
+                             l_value);
+                    end loop;
+                end if;
+            end case;
+            l_completed := l_completed + 1;
+        exception
+            when others then
+                l_phase_error := substr(sqlerrm || chr(10) || sys.dbms_utility.format_error_backtrace, 1, 950);
+                rollback to sc_phase;
+                record_error(p_phase, l_phase_error);
+        end check_phase;
+
+    begin
+        g_last_run_id := null;
+        if lengthb(p_owner) > 128 or lengthb(p_table) > 128
+           or p_detail is null or p_detail not in ('Y','N')
+           or (p_table is not null and p_owner is null)
+           or (l_scope not in ('DATABASE','HISTORY','AUTO_STATS','SYSTEM_STATS') and p_owner is null)
+           or (l_scope not in ('DATABASE','SCHEMA','HISTORY','AUTO_STATS','SYSTEM_STATS') and p_table is null)
+        then
+            raise_application_error(-20081, 'Invalid scope arguments. Use exact dictionary names and detail Y or N.');
+        end if;
+
+        l_owner := p_owner;
+        l_table := p_table;
+        insert into stats_check_runs (
+            check_scope, requested_owner, requested_table, detail_mode,
+            container_name, requested_by, started_at, status
+        ) values (
+            l_scope, l_owner, l_table, p_detail, sys_context('USERENV','CON_NAME'),
+            sys_context('USERENV','SESSION_USER'), systimestamp, 'RUNNING'
+        ) returning run_id into l_run;
+        g_last_run_id := l_run;
+
+        if l_owner is not null then
+            if l_table is null then
+                select count(*) into l_found from sys.dba_users u
+                where u.username = l_owner and u.oracle_maintained = 'N'
+                  and not exists (select 1 from stats_check_exclusions x
+                                  where x.owner_name = u.username and x.table_name is null);
+            else
+                select count(*) into l_found from v_stats_check_targets
+                where owner = l_owner and table_name = l_table;
+            end if;
+            if l_found = 0 then
+                raise_application_error(-20082, 'Target does not exist or is outside the configured scope.');
+            end if;
+        end if;
+
+        select * into l_settings from stats_check_settings where settings_id = 1;
+        l_since := systimestamp - numtodsinterval(l_settings.history_days, 'DAY');
+        l_event_limit := l_settings.event_limit;
+
+        if l_scope in ('DATABASE','SCHEMA','TABLE','PARTITIONS','SUBPARTITIONS','LOCKED_STATS') then
+            check_phase('TABLE_STATS');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE','PARTITIONS','SUBPARTITIONS') and rule_enabled('DML_ACTIVITY') then
+            check_phase('DML');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE') and rule_enabled('ROW_ESTIMATE_GAP') then
+            check_phase('ROW_GAP');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE','INDEXES','LOCKED_STATS') then
+            check_phase('INDEXES');
+        end if;
+        if l_scope in ('COLUMNS','HISTOGRAMS')
+           or (l_scope in ('DATABASE','SCHEMA','TABLE') and p_detail = 'Y') then
+            check_phase('COLUMNS');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE','PREFERENCES') then
+            check_phase('PREFERENCES');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE','INCREMENTAL') then
+            check_phase('INCREMENTAL');
+        end if;
+        if l_scope in ('TABLE','INCREMENTAL') and rule_enabled('INCREMENTAL_SYNOPSIS') then
+            check_phase('INCREMENTAL_SYNOPSIS');
+        end if;
+        if l_scope in ('DATABASE','SCHEMA','TABLE','HISTORY') and rule_enabled('STATS_HISTORY') then
+            check_phase('HISTORY');
+        end if;
+        if (l_scope = 'DATABASE' or (l_scope = 'HISTORY' and l_owner is null))
+           and rule_enabled('STATS_OPERATION') then
+            check_phase('OPERATIONS');
+        end if;
+        if l_scope in ('DATABASE','AUTO_STATS') then
+            check_phase('AUTO_CLIENT');
+            check_phase('AUTO_WINDOW');
+            check_phase('AUTO_EXECUTION');
+        end if;
+        if l_scope in ('DATABASE','SYSTEM_STATS') and rule_enabled('SYSTEM_STAT') then
+            check_phase('SYSTEM_STATS');
+        end if;
+
+        finish_run(case when l_errors = 0 then 'COMPLETE'
+                        when l_completed = 0 then 'FAILED' else 'PARTIAL' end);
+    exception
+        when others then
+            if l_run is not null then
+                l_error := substr(sqlerrm || chr(10) || sys.dbms_utility.format_error_backtrace, 1, 950);
+                begin
+                    record_error('RUN', l_error);
+                    finish_run('FAILED');
+                exception
+                    when others then
+                        rollback;
+                        g_last_run_id := null;
+                        raise;
+                end;
+            else
+                rollback;
+            end if;
+            raise;
+    end run_check;
+
+    procedure check_database(p_detail in varchar2 default 'N') is
+    begin
+        run_check('DATABASE', p_detail => p_detail);
+    end check_database;
+
+    procedure check_schema(p_owner in varchar2, p_detail in varchar2 default 'N') is
+    begin
+        run_check('SCHEMA', p_owner, p_detail => p_detail);
+    end check_schema;
+
+    procedure check_table(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('TABLE', p_owner, p_table, 'Y');
+    end check_table;
+
+    procedure check_partitions(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('PARTITIONS', p_owner, p_table);
+    end check_partitions;
+
+    procedure check_subpartitions(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('SUBPARTITIONS', p_owner, p_table);
+    end check_subpartitions;
+
+    procedure check_indexes(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('INDEXES', p_owner, p_table);
+    end check_indexes;
+
+    procedure check_columns(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('COLUMNS', p_owner, p_table);
+    end check_columns;
+
+    procedure check_histograms(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('HISTOGRAMS', p_owner, p_table);
+    end check_histograms;
+
+    procedure check_preferences(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('PREFERENCES', p_owner, p_table);
+    end check_preferences;
+
+    procedure check_incremental(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('INCREMENTAL', p_owner, p_table);
+    end check_incremental;
+
+    procedure check_locked_stats(p_owner in varchar2, p_table in varchar2) is
+    begin
+        run_check('LOCKED_STATS', p_owner, p_table);
+    end check_locked_stats;
+
+    procedure check_history(p_owner in varchar2 default null, p_table in varchar2 default null) is
+    begin
+        run_check('HISTORY', p_owner, p_table);
+    end check_history;
+
+    procedure check_auto_stats is
+    begin
+        run_check('AUTO_STATS');
+    end check_auto_stats;
+
+    procedure check_system_stats is
+    begin
+        run_check('SYSTEM_STATS');
+    end check_system_stats;
+end pkg_stats_check;
+/
+show errors package body pkg_stats_check
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 05_views.sql
+DIRPCK_20261203_145220_[SIZE] 1492
+DIRPCK_20261203_145220_[BEGIN]
+
+create or replace view v_stats_check_report as
+select r.run_id, r.started_at, r.finished_at, r.status as run_status,
+       r.check_scope, r.container_name, r.requested_by,
+       d.result_id, d.severity, d.check_code, d.object_type,
+       d.owner_name, d.table_name, d.partition_name, d.subpartition_name,
+       d.index_owner, d.index_name, d.column_name, d.observed_date, d.observed_at,
+       d.metric_value, d.detail, d.recommendation,
+       case
+           when d.check_code in ('MISSING_STATS', 'GLOBAL_STATS_MISSING', 'STALE_STATS')
+            and d.object_type in ('TABLE', 'PARTITION')
+            and d.detail like '%; lock=' then
+               'begin dbms_stats.gather_table_stats(ownname => ' || chr(39) ||
+               replace(chr(34) || d.owner_name || chr(34), chr(39), chr(39) || chr(39)) || chr(39) ||
+               ', tabname => ' || chr(39) ||
+               replace(chr(34) || d.table_name || chr(34), chr(39), chr(39) || chr(39)) || chr(39) ||
+               case when d.object_type = 'PARTITION' then
+                   ', partname => ' || chr(39) ||
+                   replace(chr(34) || d.partition_name || chr(34), chr(39), chr(39) || chr(39)) || chr(39) ||
+                   ', granularity => ' || chr(39) || 'PARTITION' || chr(39)
+               else ', granularity => ' || chr(39) || 'GLOBAL' || chr(39) end ||
+               '); end;'
+       end as suggested_sql
+from stats_check_runs r
+join stats_check_results d on d.run_id = r.run_id
+with read only;
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 06_scheduler.sql
+DIRPCK_20261203_145220_[SIZE] 1206
+DIRPCK_20261203_145220_[BEGIN]
+-- Optional, run as package owner after receiving CREATE JOB.
+-- Job is created disabled. Adjust start_date and repeat_interval before enabling.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+begin
+    sys.dbms_scheduler.create_job(
+        job_name => 'STATS_CHECK_DAILY',
+        job_type => 'PLSQL_BLOCK',
+        job_action => q'~
+            declare
+                l_id number;
+                l_status stats_check_runs.status%type;
+            begin
+                pkg_stats_check.check_database;
+                l_id := pkg_stats_check.last_run_id;
+                select status into l_status from stats_check_runs where run_id = l_id;
+                if l_status <> 'COMPLETE' then
+                    raise_application_error(-20084, 'Diagnostic run ' || l_id || ' ended ' || l_status);
+                end if;
+            end;
+        ~',
+        start_date => current_timestamp,
+        repeat_interval => 'FREQ=DAILY;BYHOUR=6;BYMINUTE=0;BYSECOND=0',
+        enabled => false,
+        auto_drop => false,
+        comments => 'Read-only optimizer statistics diagnostics with persistent report');
+end;
+/
+-- exec sys.dbms_scheduler.enable('STATS_CHECK_DAILY');
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 07_examples.sql
+DIRPCK_20261203_145220_[SIZE] 1928
+DIRPCK_20261203_145220_[BEGIN]
+-- Run as package owner in SQL*Plus / SQLcl. Supply exact dictionary names.
+-- @07_examples.sql SH SALES
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define on
+define sc_target_owner = &1
+define sc_target_table = &2
+
+variable sc_run number
+begin
+    pkg_stats_check.check_table('&sc_target_owner', '&sc_target_table');
+    :sc_run := pkg_stats_check.last_run_id;
+end;
+/
+select run_id, status, result_count, error_count from stats_check_runs where run_id = :sc_run;
+
+select severity, check_code, object_type, table_name, partition_name, subpartition_name,
+       index_name, column_name, metric_value, detail, recommendation, suggested_sql
+from v_stats_check_report
+where run_id = :sc_run
+order by case severity when 'ERROR' then 1 when 'CRITICAL' then 2 when 'WARNING' then 3 else 4 end,
+         result_id;
+
+undefine sc_target_owner
+undefine sc_target_table
+
+-- The remaining examples are opt-in:
+-- exec pkg_stats_check.check_schema('SH');
+-- exec pkg_stats_check.check_database;
+-- exec pkg_stats_check.check_partitions('SH', 'SALES');
+-- exec pkg_stats_check.check_subpartitions('SH', 'SALES');
+-- exec pkg_stats_check.check_indexes('SH', 'SALES');
+-- exec pkg_stats_check.check_columns('SH', 'SALES');
+-- exec pkg_stats_check.check_histograms('SH', 'SALES');
+-- exec pkg_stats_check.check_preferences('SH', 'SALES');
+-- exec pkg_stats_check.check_incremental('SH', 'SALES');
+-- exec pkg_stats_check.check_history('SH', 'SALES');
+-- exec pkg_stats_check.check_locked_stats('SH', 'SALES');
+-- exec pkg_stats_check.check_auto_stats;
+-- exec pkg_stats_check.check_system_stats;
+
+-- Example configuration, as owner:
+-- insert into stats_check_exclusions values ('STAGING', null, 'Ephemeral objects');
+-- update stats_check_rules set enabled = 'N' where check_code = 'DML_ACTIVITY';
+-- update stats_check_settings set history_days = 7, event_limit = 50 where settings_id = 1;
+-- commit;
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 08_tests.sql
+DIRPCK_20261203_145220_[SIZE] 7943
+DIRPCK_20261203_145220_[BEGIN]
+
+-- Integration tests. Run as package owner in a dedicated test PDB.
+-- Requires default configuration, test table quota and edition supporting partitioning.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set serveroutput on
+set define off
+
+declare
+    c_table constant varchar2(30) := 'Sc Test Fixture';
+    c_quoted_table constant varchar2(32) := '"Sc Test Fixture"';
+    c_owner constant varchar2(128) := sys_context('USERENV','SESSION_USER');
+    l_created boolean := false;
+    l_run number;
+    l_prev number;
+    l_count number;
+    l_expected number;
+    l_status stats_check_runs.status%type;
+    l_before date;
+    l_after date;
+    l_rows_before number;
+    l_rows_after number;
+
+    procedure expect(p_ok in boolean, p_message in varchar2) is
+    begin
+        if p_ok is null or not p_ok then
+            raise_application_error(-20089, p_message);
+        end if;
+    end expect;
+
+    procedure check_status(p_expected in varchar2 default 'COMPLETE') is
+    begin
+        l_run := pkg_stats_check.last_run_id;
+        select status into l_status from stats_check_runs where run_id = l_run;
+        expect(l_status = p_expected, 'Unexpected status ' || l_status || ' for run ' || l_run);
+    end check_status;
+
+    procedure expect_result(p_check in varchar2, p_partition in varchar2 default null,
+                            p_subpartition in varchar2 default null) is
+    begin
+        select count(*) into l_count from v_stats_check_report
+        where run_id = l_run and check_code = p_check
+          and (p_partition is null or partition_name = p_partition)
+          and (p_subpartition is null or subpartition_name = p_subpartition);
+        expect(l_count > 0, 'Missing ' || p_check || ' in run ' || l_run);
+    end expect_result;
+
+    procedure drop_fixture is
+    begin
+        if l_created then
+            execute immediate 'drop table "Sc Test Fixture" purge';
+            l_created := false;
+        end if;
+    end drop_fixture;
+begin
+    execute immediate q'~
+        create table "Sc Test Fixture" (id number not null, bucket number)
+        partition by range (id) subpartition by list (bucket) (
+            partition p_has values less than (100) (
+                subpartition sp_has values (1,2,3,4,5),
+                subpartition sp_empty values (default)
+            ),
+            partition p_empty values less than (maxvalue) (
+                subpartition sp_future values (default)
+            )
+        )
+    ~';
+    l_created := true;
+    execute immediate 'create index sc_test_fixture_ix on "Sc Test Fixture"(id) local';
+
+    pkg_stats_check.check_partitions(c_owner, c_table);
+    check_status;
+    expect_result('MISSING_STATS', 'P_EMPTY');
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and severity in ('WARNING','CRITICAL');
+    expect(l_count = 0, 'Missing statistics on an empty partition raised an alarm');
+
+    pkg_stats_check.check_subpartitions(c_owner, c_table);
+    check_status;
+    expect_result('MISSING_STATS', 'P_HAS', 'SP_EMPTY');
+    select count(*) into l_count from v_stats_check_report where run_id = l_run and subpartition_name is null;
+    expect(l_count = 0, 'Subpartition check included a different level');
+
+    execute immediate 'insert into "Sc Test Fixture" select level, mod(level,5)+1 from dual connect by level <= 50';
+    commit;
+    sys.dbms_stats.set_table_prefs(c_owner, c_quoted_table, 'INCREMENTAL', 'TRUE');
+    sys.dbms_stats.gather_table_stats(c_owner, c_quoted_table, granularity => 'ALL',
+        estimate_percent => 100, method_opt => 'FOR ALL COLUMNS SIZE 10', cascade => true);
+    sys.dbms_stats.gather_table_stats(c_owner, c_quoted_table, granularity => 'ALL',
+        estimate_percent => 100, method_opt => 'FOR ALL COLUMNS SIZE 10', cascade => true);
+
+    select last_analyzed, num_rows into l_before, l_rows_before from user_tables where table_name = c_table;
+
+    pkg_stats_check.check_table(c_owner, c_table);
+    check_status;
+    expect_result('COLUMN_STATS');
+    expect_result('HISTOGRAM');
+    expect_result('TABLE_PREFERENCE');
+    expect_result('INCREMENTAL_STATE');
+    expect_result('STATS_HISTORY');
+    pkg_stats_check.check_histograms(c_owner, c_table);
+    check_status;
+    expect_result('HISTOGRAM');
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and check_code <> 'HISTOGRAM';
+    expect(l_count = 0, 'Histogram check included other column results');
+    l_prev := l_run;
+
+    pkg_stats_check.check_indexes(c_owner, c_table);
+    check_status;
+    expect(l_run <> l_prev, 'Run IDs were reused');
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and check_code = 'INDEX_STATS_MISSING'
+      and index_name = 'SC_TEST_FIXTURE_IX' and partition_name = 'P_HAS';
+    expect(l_count = 0, 'Analyzed local index partition reported missing');
+
+    select count(*) into l_expected from sys.dba_ind_statistics
+    where table_owner = c_owner and table_name = c_table and stale_stats = 'YES'
+      and stattype_locked is null and object_type = 'INDEX' and last_analyzed is not null;
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and check_code = 'INDEX_STATS_STALE' and object_type = 'INDEX';
+    expect(l_count = l_expected, 'Index stale result differs from the Oracle flag');
+
+    select last_analyzed, num_rows into l_after, l_rows_after from user_tables where table_name = c_table;
+    expect(l_before = l_after and l_rows_before = l_rows_after and l_rows_after > 0,
+           'Published table statistics changed during diagnostics');
+
+    sys.dbms_stats.lock_table_stats(c_owner, c_quoted_table);
+    pkg_stats_check.check_locked_stats(c_owner, c_table);
+    check_status;
+    expect_result('STATS_LOCKED');
+    sys.dbms_stats.unlock_table_stats(c_owner, c_quoted_table);
+
+    -- Uncommitted caller DML remains invisible to the autonomous check and can be rolled back.
+    insert into stats_check_exclusions (owner_name, table_name) values (c_owner, c_table);
+    pkg_stats_check.check_partitions(c_owner, c_table);
+    check_status;
+    rollback;
+    select count(*) into l_count from stats_check_exclusions where owner_name = c_owner and table_name = c_table;
+    expect(l_count = 0, 'Diagnostic committed caller configuration DML');
+
+    -- Committed exclusion rejects an exact target and leaves an auditable failed run.
+    insert into stats_check_exclusions (owner_name, table_name) values (c_owner, c_table);
+    commit;
+    begin
+        pkg_stats_check.check_table(c_owner, c_table);
+        raise_application_error(-20089, 'Excluded table was accepted');
+    exception
+        when others then
+            if sqlcode <> -20082 then raise; end if;
+    end;
+    check_status('FAILED');
+    expect_result('CHECK_ERROR');
+    delete from stats_check_exclusions where owner_name = c_owner and table_name = c_table;
+    commit;
+
+    begin
+        pkg_stats_check.check_table(c_owner, null);
+        raise_application_error(-20089, 'Null table was accepted');
+    exception
+        when others then
+            if sqlcode <> -20081 then raise; end if;
+    end;
+    expect(pkg_stats_check.last_run_id is null, 'Invalid input returned an old run ID');
+
+    pkg_stats_check.check_auto_stats;
+    check_status;
+    expect_result('AUTO_CLIENT');
+
+    drop_fixture;
+    dbms_output.put_line('PASS. System statistics require the separate smoke test in README.md.');
+exception
+    when others then
+        rollback;
+        if l_created then
+            begin
+                delete from stats_check_exclusions where owner_name = c_owner and table_name = c_table;
+                commit;
+                drop_fixture;
+            exception
+                when others then
+                    dbms_output.put_line('Fixture cleanup failed: ' || sqlerrm);
+                    rollback;
+            end;
+        end if;
+        raise;
+end;
+/
+set define on
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] 09_consumer_grants.sql
+DIRPCK_20261203_145220_[SIZE] 582
+DIRPCK_20261203_145220_[BEGIN]
+-- Optional. As package owner, grant to explicitly selected users or roles.
+-- @09_consumer_grants.sql STATS_OPERATORS STATS_REPORTERS
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define on
+define sc_operator = &1
+define sc_reporter = &2
+
+grant execute on pkg_stats_check to &sc_operator;
+grant select on v_stats_check_report to &sc_operator;
+grant select on stats_check_runs to &sc_operator;
+grant select on v_stats_check_report to &sc_reporter;
+grant select on stats_check_runs to &sc_reporter;
+
+undefine sc_operator
+undefine sc_reporter
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] README.md
+DIRPCK_20261203_145220_[SIZE] 11013
+DIRPCK_20261203_145220_[BEGIN]
+# PKG_STATS_CHECK
+
+Diagnose published optimizer statistics in Oracle Database 19c and later. The package reads the data dictionary in the current container and stores results in its own schema. It does not query application tables, flush DML monitoring data, or gather, modify, publish, or lock statistics. `GET_PREFS` and `GET_SYSTEM_STATS` are used for read-only access.
+
+## Installation
+
+1. Have a DBA create a dedicated local schema, such as `STATS_DIAG`, with a tablespace quota. Install in the target PDB or non-CDB.
+2. As SYS in that container, run `@01_grants.sql STATS_DIAG`. The definer-rights package requires direct grants on the listed views.
+3. Connect as `STATS_DIAG` in a fresh SQL*Plus or SQLcl session and run `@install.sql`. The script validates the package specification, body, and views. Oracle commits DDL as it executes. If installation stops midway, inspect the errors and remove only the objects created by that attempt before retrying.
+4. To enable system statistics diagnostics, run `@01_system_stats_grant.sql STATS_DIAG` as SYS after installation. The documented Oracle interface requires the `GATHER_SYSTEM_STATISTICS` role. The script grants the role to the owner and to the package using code-based access control (CBAC). The role also gives the owner capabilities outside the package. With the `SYSTEM_STAT` rule enabled and insufficient privileges, database checks may record `CHECK_ERROR` and finish with status `PARTIAL`. Disable that rule in the configuration if the grant is unsuitable.
+5. Optionally use `09_consumer_grants.sql` for operators and report readers. The `EXECUTE` grant allows diagnostics across the container. Report grants expose object names, preferences, and the full run history for this installation. Grant access to trusted roles or users.
+6. To schedule checks, grant the owner `CREATE JOB` and run `06_scheduler.sql`. The job is created disabled. Set the desired schedule and start time zone before enabling it. A run with status `PARTIAL` or `FAILED` causes the job to report an error that includes the run ID.
+
+## Usage
+
+```sql
+variable sc_run number
+begin
+    pkg_stats_check.check_table('SH', 'SALES');
+    :sc_run := pkg_stats_check.last_run_id;
+end;
+/
+select status, result_count, error_count from stats_check_runs where run_id = :sc_run;
+select severity, check_code, object_type, partition_name, subpartition_name,
+       index_owner, index_name, column_name, detail, recommendation, suggested_sql
+from v_stats_check_report where run_id = :sc_run order by result_id;
+```
+
+Pass names exactly as stored in the dictionary and use standard binary comparison. Use uppercase for ordinary identifiers. For quoted identifiers, preserve case and omit the surrounding quotation marks. Static SQL queries receive names as values. `07_examples.sql` uses SQL*Plus text substitution and accepts ordinary identifiers. Use PL/SQL parameters for unusual names.
+
+| Procedures | Scope |
+| --- | --- |
+| `CHECK_DATABASE`, `CHECK_SCHEMA`, `CHECK_TABLE` | Combined diagnostics. Table checks include column and histogram details. For database and schema checks, enable these details with `p_detail => 'Y'`. Database checks also include AutoTask and system statistics. |
+| `CHECK_PARTITIONS`, `CHECK_SUBPARTITIONS` | Statistics and DML activity at the selected level of the table. |
+| `CHECK_INDEXES`, `CHECK_LOCKED_STATS` | Index statistics at all levels, or statistics locks on the table and supported indexes. Index partition names can differ from table partition names. |
+| `CHECK_COLUMNS`, `CHECK_HISTOGRAMS` | Column statistics availability, number of distinct values, null counts, sample size, histogram type, and bucket count at the table, partition, and subpartition levels. Local details reflect rows available in the dictionary views. |
+| `CHECK_PREFERENCES`, `CHECK_INCREMENTAL` | Selected global preferences, explicit table overrides, and effective incremental statistics preferences. Detailed table reports also show evidence of synopses from `DBA_PART_COL_STATISTICS.NOTES`. |
+| `CHECK_HISTORY` | Recent recorded statistics changes for the selected scope. Calling it without parameters also includes database-level operations. |
+| `CHECK_AUTO_STATS`, `CHECK_SYSTEM_STATS` | AutoTask client status, maintenance windows, and execution history, including high-frequency collection, plus workload and no-workload system statistics. |
+
+Object-specific procedures take the owner and table names. `CHECK_HISTORY` also accepts an owner alone. An explicitly requested object that is excluded or missing produces `ORA-20082` and a failed run record. Invalid argument combinations produce `ORA-20081`.
+
+## Interpreting results
+
+- `STALE_STATS` and `INDEX_STATS_STALE` reflect Oracle's `YES` flag when an analysis date is available. The missing and stale index checks skip invisible indexes, unsupported index types, and unusable index levels. The age of a statistic alone does not trigger a warning.
+- Interpret missing statistics, locks, incremental settings, and AutoTask status in the context of your maintenance policy. A missing analysis date and row estimate produce an `INFO` finding, including for empty partitions. Dictionary metadata cannot reliably confirm the current row count. `GLOBAL_STATS='NO'` can indicate derived statistics and does not by itself trigger `GLOBAL_STATS_MISSING`.
+- DML activity is the approximate number of changes since the last statistics collection relative to a positive stored `NUM_ROWS` estimate. The package compares counters at the same object level and skips cases marked as truncated. Oracle's stale flag is independent of this diagnostic threshold. Missing counters leave DML activity unknown.
+- The optional `ROW_ESTIMATE_GAP` check is disabled by default. It compares the global estimate with the sum of partition estimates when all partitions have estimates, Oracle marks their statistics as fresh, and the analysis dates fall on the same day as the global statistics. Differences in sampling or collection time can explain a discrepancy.
+- A column may legitimately have no histogram. The report reads histogram metadata without accessing endpoint or column values. A synopsis marker in `NOTES` provides positive evidence. Marker coverage depends on the Oracle release and collection method, so the absence of a marker does not trigger an alert.
+- A null system statistic may indicate a parameter unavailable in the current mode. An individual maintenance window timeout or a disabled high-frequency AutoTask is not by itself a configuration error.
+- `SUGGESTED_SQL` contains statements for DBA review for selected table and partition findings. Before running one manually, check statistics locks, preferences, current data, collection cost, and potential plan impact. Running the suggested statement outside the package can read application data and change statistics.
+
+## Configuration and maintenance
+
+- `STATS_CHECK_SETTINGS` controls the DML and discrepancy thresholds, history window, and limit on recent events per source. `STATS_CHECK_RULES` controls whether a rule is enabled, its severity, and its recommendation. In `STATS_CHECK_EXCLUSIONS`, specify a table name to exclude one table or use null in `TABLE_NAME` to exclude a schema. The diagnostic scope excludes Oracle-maintained schemas, temporary and external tables, internal auxiliary tables, and the package's own tables. Container-wide history can include administrative operations outside that object scope.
+- The package uses set-based SQL scoped to the requested owner and table. Cost depends on the number of objects, partitions, and columns in the dictionary. For large deployments, begin with a single schema. Detailed column reports can grow with the number of dictionary entries. Monitor the space used by history and change configuration between runs.
+- The package uses an autonomous transaction and commits the report at the end of the run. The caller's changes remain in the caller's transaction. `LAST_RUN_ID` refers to the latest call in the current session. `COMPLETE` indicates that the checks finished. For `PARTIAL` or `FAILED`, review the `CHECK_ERROR` entries. A failed phase rolls back its own results. Validation and run-level failures also raise exceptions. Separate dictionary queries may observe concurrent metadata changes. Ending the session before the commit rolls back the report.
+- `OBSERVED_DATE` preserves the dictionary's `DATE` value without assigning a time zone. `OBSERVED_AT` preserves timestamps with a time zone when supplied by the source. The meaning of `METRIC_VALUE` depends on `CHECK_CODE`.
+- To enforce retention, periodically delete the oldest completed runs by `STARTED_AT` from `STATS_CHECK_RUNS`. Use small transactions for a large history. The foreign key cascades deletes to the associated results. `uninstall.sql` removes the history, tables, views, package, and its scheduler job. If the owner schema will remain, the DBA can revoke direct grants that are no longer needed.
+
+## Testing and limitations
+
+Run `@08_tests.sql` in a dedicated test PDB with the default package configuration and partitioning available. It creates a fixture table, a local index, and test statistics. It checks empty partitions, subpartitions, histograms, preferences, incremental settings, history, locks, scope, exclusions, transaction isolation, and AutoTask. Test runs remain in the report history.
+
+After granting the optional system statistics role, run `exec pkg_stats_check.check_system_stats` and verify that the run is `COMPLETE` with nine `SYSTEM_STAT` rows. Then run `CHECK_SCHEMA` on a test schema and compare the results with the Oracle views. Feature and data availability may vary by environment or edition. Plan-level impact, pending statistics, synopsis completeness, fixed-object statistics, and AWR or ASH data are outside the diagnostic scope.
+
+The package and report views compiled successfully on Oracle Database 26ai Free in `FREEPDB1`. Schema, AutoTask, system statistics, partition, and subpartition checks completed successfully. The full integration suite and Oracle 19c execution have not been verified.
+
+## Oracle documentation
+
+- [DBMS_STATS in Oracle 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/arpls/DBMS_STATS.html)
+- [Table, partition, and subpartition statistics](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_TAB_STATISTICS.html)
+- [Index statistics](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_IND_STATISTICS.html)
+- [Partition column statistics and synopsis metadata](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_PART_COL_STATISTICS.html)
+- [Automatic statistics collection history](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/DBA_AUTO_STAT_EXECUTIONS.html)
+- [Code-based access control for PL/SQL packages](https://docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/using-code-based-access-control-definers-rights-and-invokers-rights.html)
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] install.sql
+DIRPCK_20261203_145220_[SIZE] 1598
+DIRPCK_20261203_145220_[BEGIN]
+-- Run from a fresh SQL*Plus / SQLcl session as the package owner.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define off
+
+declare
+    l_count number;
+begin
+    if sys_context('USERENV','CON_NAME') = 'CDB$ROOT' or
+       sys_context('USERENV','CON_NAME') = 'PDB$SEED' then
+        raise_application_error(-20085, 'Install in the target PDB or non-CDB.');
+    end if;
+    if sys.dbms_db_version.version < 19 then
+        raise_application_error(-20085, 'Oracle Database 19c or later is required.');
+    end if;
+    select count(*) into l_count from user_objects
+    where object_name in ('STATS_CHECK_SETTINGS','STATS_CHECK_EXCLUSIONS','STATS_CHECK_RULES',
+                          'STATS_CHECK_RUNS','STATS_CHECK_RESULTS','V_STATS_CHECK_TARGETS',
+                          'V_STATS_CHECK_REPORT','PKG_STATS_CHECK','SC_RESULTS_RUN_IX','SC_RUNS_STARTED_IX');
+    if l_count > 0 then
+        raise_application_error(-20085, 'Install requires a clean schema namespace for package objects.');
+    end if;
+end;
+/
+@@02_tables.sql
+@@03_package_spec.sql
+@@04_package_body.sql
+@@05_views.sql
+
+declare
+    l_count number;
+begin
+    select count(*) into l_count from user_objects
+    where object_name in ('V_STATS_CHECK_TARGETS','V_STATS_CHECK_REPORT','PKG_STATS_CHECK')
+      and object_type in ('VIEW','PACKAGE','PACKAGE BODY') and status = 'VALID';
+    if l_count <> 4 then
+        raise_application_error(-20085, 'Invalid or missing installation objects. Review compiler errors.');
+    end if;
+end;
+/
+prompt PKG_STATS_CHECK installation complete.
+set define on
+DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_145220_[FILE] uninstall.sql
+DIRPCK_20261203_145220_[SIZE] 738
+DIRPCK_20261203_145220_[BEGIN]
+-- Destructive: drops the package, configuration and all historical results.
+-- Run only as the installation owner in the target container.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+declare
+    l_count number;
+begin
+    select count(*) into l_count from user_scheduler_jobs where job_name = 'STATS_CHECK_DAILY';
+    if l_count = 1 then
+        sys.dbms_scheduler.drop_job('STATS_CHECK_DAILY');
+    end if;
+end;
+/
+drop view v_stats_check_report;
+drop package pkg_stats_check;
+drop view v_stats_check_targets;
+drop table stats_check_results purge;
+drop table stats_check_runs purge;
+drop table stats_check_rules purge;
+drop table stats_check_exclusions purge;
+drop table stats_check_settings purge;
+DIRPCK_20261203_145220_[END]
