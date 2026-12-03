@@ -40,6 +40,50 @@ Pass names exactly as stored in the dictionary and use standard binary compariso
 
 Object-specific procedures take the owner and table names. `CHECK_HISTORY` also accepts an owner alone. An explicitly requested object that is excluded or missing produces `ORA-20082` and a failed run record. Invalid argument combinations produce `ORA-20081`.
 
+## Ranking missing statistics by allocated space
+
+For existing installations, grant the package owner direct `SELECT` on
+`SYS.DBA_SEGMENTS` and run `@upgrade_segment_reporting.sql` as the owner.
+New installations receive the grant and columns through the standard scripts.
+Run a new check to capture the segment allocation. Earlier results retain null
+segment fields.
+
+```sql
+select owner_name, table_name, partition_name, subpartition_name, index_owner,
+       index_name, check_code, segment_bytes, segment_mib, segment_count, segment_tablespace
+from v_stats_check_report
+where run_id = :sc_run
+  and check_code in ('MISSING_STATS', 'GLOBAL_STATS_MISSING', 'INDEX_STATS_MISSING')
+order by segment_bytes desc nulls last, result_id;
+```
+
+Allocation comes from `DBA_SEGMENTS` and is captured during the diagnostic run.
+A leaf finding shows its own segment allocation. A table or index finding can
+include all its leaf segments, and a composite partition finding includes its
+subpartition segments. These totals can overlap within a report. A count of
+zero means no matching segment was found. A null count means allocation was
+not collected for that finding. The tablespace is shown when all matched
+segments share one. The reported bytes measure allocated storage, which may
+contain no rows. The mapping covers direct table and index segments and
+excludes LOB, cluster, and auxiliary storage. An index-organized table's
+top index can be represented by an index finding.
+
+## Recorded table statistics
+
+Table-statistics findings preserve `NUM_ROWS`, `BLOCKS`, `EMPTY_BLOCKS`,
+`AVG_SPACE`, and `LAST_ANALYZED` from `DBA_TAB_STATISTICS` at the exact
+table, partition, or subpartition level. Explicit checks with
+`CHECK_TABLE`, `CHECK_PARTITIONS`, or `CHECK_SUBPARTITIONS` also produce
+`TABLE_STATS_SNAPSHOT` entries for published statistics with no stale flag
+or lock. Use `CHECK_SCHEMA(p_owner, p_detail => 'Y')` to include these
+entries across a schema. Disable the rule to suppress the additional entries.
+Default schema checks and database checks omit these entries.
+
+Values represent optimizer statistics at the time of the check. Nulls are
+preserved, and an allocated segment can have null statistics. Segment bytes
+describe allocated storage. The new fields are populated on new runs after
+installation or `@upgrade_segment_reporting.sql`.
+
 ## Interpreting results
 
 - `STALE_STATS` and `INDEX_STATS_STALE` reflect Oracle's `YES` flag when an analysis date is available. The missing and stale index checks skip invisible indexes, unsupported index types, and unusable index levels. The age of a statistic alone does not trigger a warning.
@@ -64,7 +108,7 @@ Run `@08_tests.sql` in a dedicated test PDB with the default package configurati
 
 After granting the optional system statistics role, run `exec pkg_stats_check.check_system_stats` and verify that the run is `COMPLETE` with nine `SYSTEM_STAT` rows. Then run `CHECK_SCHEMA` on a test schema and compare the results with the Oracle views. Feature and data availability may vary by environment or edition. Plan-level impact, pending statistics, synopsis completeness, fixed-object statistics, and AWR or ASH data are outside the diagnostic scope.
 
-The package and report views compiled successfully on Oracle Database 26ai Free in `FREEPDB1`. Schema, AutoTask, system statistics, partition, and subpartition checks completed successfully. The full integration suite and Oracle 19c execution have not been verified.
+The package and report views compiled successfully on Oracle Database 26ai Free in `FREEPDB1`. Schema, AutoTask, system statistics, partition, and subpartition checks completed successfully. The integration suite passed in the same PDB from an administrative session targeting the installation schema. Execution on Oracle 19c has not been verified.
 
 ## Oracle documentation
 

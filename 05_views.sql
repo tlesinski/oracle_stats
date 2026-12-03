@@ -20,7 +20,10 @@ select r.run_id, r.started_at, r.finished_at, r.status as run_status,
                    ', granularity => ' || chr(39) || 'PARTITION' || chr(39)
                else ', granularity => ' || chr(39) || 'GLOBAL' || chr(39) end ||
                '); end;'
-       end as suggested_sql
+       end as suggested_sql,
+       d.segment_bytes, round(d.segment_bytes / 1048576, 2) as segment_mib,
+       d.segment_count, d.segment_tablespace,
+       d.num_rows, d.blocks, d.empty_blocks, d.avg_space, d.last_analyzed
 from stats_check_runs r
 join stats_check_results d on d.run_id = r.run_id
 with read only;

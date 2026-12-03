@@ -23,6 +23,7 @@ create table stats_check_rules (
     recommendation varchar2(1000 char)
 );
 
+insert into stats_check_rules values ('TABLE_STATS_SNAPSHOT', 'Y', 'INFO', null);
 insert into stats_check_rules values ('MISSING_STATS', 'Y', 'INFO', 'Verify the object has data and needs published optimizer statistics.');
 insert into stats_check_rules values ('GLOBAL_STATS_MISSING', 'Y', 'INFO', 'Verify table-level statistics and the intended granularity before gathering.');
 insert into stats_check_rules values ('STALE_STATS', 'Y', 'WARNING', 'Review the collection policy and verify the stale flag after the next maintenance window.');
@@ -79,7 +80,15 @@ create table stats_check_results (
     observed_at timestamp with time zone,
     metric_value number,
     detail varchar2(4000 byte),
-    recommendation varchar2(1000 char)
+    recommendation varchar2(1000 char),
+    segment_bytes number,
+    segment_count number,
+    segment_tablespace varchar2(128 byte),
+    num_rows number,
+    blocks number,
+    empty_blocks number,
+    avg_space number,
+    last_analyzed date
 );
 
 create index sc_results_run_ix on stats_check_results(run_id, severity, result_id);

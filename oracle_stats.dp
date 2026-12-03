@@ -1,7 +1,7 @@
-[DIRPCK] DIRPCK_20261203_145220_
-DIRPCK_20261203_145220_[FILE] 01_grants.sql
-DIRPCK_20261203_145220_[SIZE] 1509
-DIRPCK_20261203_145220_[BEGIN]
+[DIRPCK] DIRPCK_20261203_153720_
+DIRPCK_20261203_153720_[FILE] 01_grants.sql
+DIRPCK_20261203_153720_[SIZE] 1556
+DIRPCK_20261203_153720_[BEGIN]
 -- As SYS in the target PDB (or non-CDB): @01_grants.sql STATS_DIAG
 -- The destination must be an existing dedicated schema with a tablespace quota.
 whenever oserror exit failure rollback
@@ -10,6 +10,7 @@ set define on
 define sc_owner = &1
 
 grant create session, create table, create view, create procedure to &sc_owner;
+grant select on sys.dba_segments to &sc_owner;
 grant select on sys.dba_tables to &sc_owner;
 grant select on sys.dba_users to &sc_owner;
 grant select on sys.dba_external_tables to &sc_owner;
@@ -35,10 +36,10 @@ grant execute on sys.dbms_stats to &sc_owner;
 -- grant create job to STATS_DIAG;
 
 undefine sc_owner
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 01_system_stats_grant.sql
-DIRPCK_20261203_145220_[SIZE] 356
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 01_system_stats_grant.sql
+DIRPCK_20261203_153720_[SIZE] 356
+DIRPCK_20261203_153720_[BEGIN]
 -- Optional. As SYS after install.sql, in the same container:
 -- @01_system_stats_grant.sql STATS_DIAG
 whenever oserror exit failure rollback
@@ -50,10 +51,10 @@ grant gather_system_statistics to &sc_owner;
 grant gather_system_statistics to package &sc_owner..pkg_stats_check;
 
 undefine sc_owner
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 02_tables.sql
-DIRPCK_20261203_145220_[SIZE] 5950
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 02_tables.sql
+DIRPCK_20261203_153720_[SIZE] 6238
+DIRPCK_20261203_153720_[BEGIN]
 
 create table stats_check_settings (
     settings_id number primary key check (settings_id = 1),
@@ -79,6 +80,7 @@ create table stats_check_rules (
     recommendation varchar2(1000 char)
 );
 
+insert into stats_check_rules values ('TABLE_STATS_SNAPSHOT', 'Y', 'INFO', null);
 insert into stats_check_rules values ('MISSING_STATS', 'Y', 'INFO', 'Verify the object has data and needs published optimizer statistics.');
 insert into stats_check_rules values ('GLOBAL_STATS_MISSING', 'Y', 'INFO', 'Verify table-level statistics and the intended granularity before gathering.');
 insert into stats_check_rules values ('STALE_STATS', 'Y', 'WARNING', 'Review the collection policy and verify the stale flag after the next maintenance window.');
@@ -135,7 +137,15 @@ create table stats_check_results (
     observed_at timestamp with time zone,
     metric_value number,
     detail varchar2(4000 byte),
-    recommendation varchar2(1000 char)
+    recommendation varchar2(1000 char),
+    segment_bytes number,
+    segment_count number,
+    segment_tablespace varchar2(128 byte),
+    num_rows number,
+    blocks number,
+    empty_blocks number,
+    avg_space number,
+    last_analyzed date
 );
 
 create index sc_results_run_ix on stats_check_results(run_id, severity, result_id);
@@ -163,10 +173,10 @@ where t.temporary = 'N'
   and (t.owner <> sys_context('USERENV', 'CURRENT_USER')
        or t.table_name not in ('STATS_CHECK_SETTINGS', 'STATS_CHECK_EXCLUSIONS',
                                'STATS_CHECK_RULES', 'STATS_CHECK_RUNS', 'STATS_CHECK_RESULTS'));
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 03_package_spec.sql
-DIRPCK_20261203_145220_[SIZE] 1131
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 03_package_spec.sql
+DIRPCK_20261203_153720_[SIZE] 1131
+DIRPCK_20261203_153720_[BEGIN]
 create or replace package pkg_stats_check authid definer as
     procedure check_database(p_detail in varchar2 default 'N');
     procedure check_schema(p_owner in varchar2, p_detail in varchar2 default 'N');
@@ -186,10 +196,10 @@ create or replace package pkg_stats_check authid definer as
 end pkg_stats_check;
 /
 show errors package pkg_stats_check
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 04_package_body.sql
-DIRPCK_20261203_145220_[SIZE] 34560
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 04_package_body.sql
+DIRPCK_20261203_153720_[SIZE] 39150
+DIRPCK_20261203_153720_[BEGIN]
 
 create or replace package body pkg_stats_check as
     g_last_run_id number;
@@ -266,12 +276,14 @@ create or replace package body pkg_stats_check as
             when 'TABLE_STATS' then
                 insert into stats_check_results (
                     run_id, check_code, severity, recommendation, object_type,
-                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail)
+                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail,
+                    num_rows, blocks, empty_blocks, avg_space, last_analyzed)
                 select l_run, r.check_code, r.severity, r.recommendation, s.object_type,
                        t.owner, t.table_name, s.partition_name, s.subpartition_name,
                        s.last_analyzed, s.num_rows,
                        'Rows=' || s.num_rows || '; stale=' || s.stale_stats ||
-                       '; global_stats=' || s.global_stats || '; lock=' || s.stattype_locked
+                       '; global_stats=' || s.global_stats || '; lock=' || s.stattype_locked,
+                       s.num_rows, s.blocks, s.empty_blocks, s.avg_space, s.last_analyzed
                 from v_stats_check_targets t
                 join sys.dba_tab_statistics s on s.owner = t.owner and s.table_name = t.table_name
                 join stats_check_rules r on r.enabled = 'Y'
@@ -288,7 +300,63 @@ create or replace package body pkg_stats_check as
                           and r.check_code = case when s.stattype_locked is null then 'STALE_STATS'
                                                  else 'LOCKED_STALE_STATS' end)
                       or (r.check_code = 'STATS_LOCKED' and s.stattype_locked is not null)
+                      or (r.check_code = 'TABLE_STATS_SNAPSHOT'
+                          and (l_scope in ('TABLE','PARTITIONS','SUBPARTITIONS')
+                               or (l_scope = 'SCHEMA' and p_detail = 'Y'))
+                          and (s.last_analyzed is not null or s.num_rows is not null)
+                          and nvl(s.stale_stats, 'UNKNOWN') <> 'YES'
+                          and s.stattype_locked is null)
                   );
+            when 'SEGMENTS' then
+                merge into stats_check_results d
+                using (
+                    with findings as (
+                        select result_id, object_type, owner_name, table_name,
+                               index_owner, index_name, partition_name, subpartition_name
+                        from stats_check_results
+                        where run_id = l_run
+                          and check_code in ('MISSING_STATS','GLOBAL_STATS_MISSING','INDEX_STATS_MISSING')
+                    ), allocation as (
+                        select f.result_id, sum(s.bytes) segment_bytes, count(*) segment_count,
+                               case when count(distinct s.tablespace_name) = 1
+                                    then min(s.tablespace_name) end segment_tablespace
+                        from findings f
+                        join sys.dba_segments s
+                          on s.owner = coalesce(f.index_owner, f.owner_name)
+                         and s.segment_name = coalesce(f.index_name, f.table_name)
+                        where (f.object_type = 'TABLE' and
+                               s.segment_type in ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION'))
+                           or (f.object_type = 'INDEX' and
+                               s.segment_type in ('INDEX', 'INDEX PARTITION', 'INDEX SUBPARTITION'))
+                           or (f.object_type = 'PARTITION' and
+                               ((s.segment_type = 'TABLE PARTITION' and s.partition_name = f.partition_name)
+                                or (s.segment_type = 'TABLE SUBPARTITION' and exists (
+                                    select 1 from sys.dba_tab_subpartitions p
+                                    where p.table_owner = f.owner_name and p.table_name = f.table_name
+                                      and p.partition_name = f.partition_name
+                                      and p.subpartition_name = s.partition_name
+                                ))))
+                           or (f.object_type = 'INDEX_PARTITION' and
+                               ((s.segment_type = 'INDEX PARTITION' and s.partition_name = f.partition_name)
+                                or (s.segment_type = 'INDEX SUBPARTITION' and exists (
+                                    select 1 from sys.dba_ind_subpartitions p
+                                    where p.index_owner = f.index_owner and p.index_name = f.index_name
+                                      and p.partition_name = f.partition_name
+                                      and p.subpartition_name = s.partition_name
+                                ))))
+                           or (f.object_type = 'SUBPARTITION' and s.segment_type = 'TABLE SUBPARTITION'
+                               and s.partition_name = f.subpartition_name)
+                           or (f.object_type = 'INDEX_SUBPARTITION' and s.segment_type = 'INDEX SUBPARTITION'
+                               and s.partition_name = f.subpartition_name)
+                        group by f.result_id
+                    )
+                    select f.result_id, a.segment_bytes, nvl(a.segment_count, 0) segment_count,
+                           a.segment_tablespace
+                    from findings f left join allocation a on a.result_id = f.result_id
+                ) a
+                on (d.result_id = a.result_id)
+                when matched then update set d.segment_bytes = a.segment_bytes,
+                    d.segment_count = a.segment_count, d.segment_tablespace = a.segment_tablespace;
             when 'DML' then
                 insert into stats_check_results (
                     run_id, check_code, severity, recommendation, object_type,
@@ -699,6 +767,15 @@ create or replace package body pkg_stats_check as
             check_phase('SYSTEM_STATS');
         end if;
 
+        if l_scope in ('DATABASE','SCHEMA','TABLE','PARTITIONS','SUBPARTITIONS','INDEXES') then
+            select count(*) into l_found from stats_check_results
+            where run_id = l_run and rownum = 1
+              and check_code in ('MISSING_STATS','GLOBAL_STATS_MISSING','INDEX_STATS_MISSING');
+            if l_found > 0 then
+                check_phase('SEGMENTS');
+            end if;
+        end if;
+
         finish_run(case when l_errors = 0 then 'COMPLETE'
                         when l_completed = 0 then 'FAILED' else 'PARTIAL' end);
     exception
@@ -792,10 +869,10 @@ create or replace package body pkg_stats_check as
 end pkg_stats_check;
 /
 show errors package body pkg_stats_check
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 05_views.sql
-DIRPCK_20261203_145220_[SIZE] 1492
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 05_views.sql
+DIRPCK_20261203_153720_[SIZE] 1689
+DIRPCK_20261203_153720_[BEGIN]
 
 create or replace view v_stats_check_report as
 select r.run_id, r.started_at, r.finished_at, r.status as run_status,
@@ -818,14 +895,17 @@ select r.run_id, r.started_at, r.finished_at, r.status as run_status,
                    ', granularity => ' || chr(39) || 'PARTITION' || chr(39)
                else ', granularity => ' || chr(39) || 'GLOBAL' || chr(39) end ||
                '); end;'
-       end as suggested_sql
+       end as suggested_sql,
+       d.segment_bytes, round(d.segment_bytes / 1048576, 2) as segment_mib,
+       d.segment_count, d.segment_tablespace,
+       d.num_rows, d.blocks, d.empty_blocks, d.avg_space, d.last_analyzed
 from stats_check_runs r
 join stats_check_results d on d.run_id = r.run_id
 with read only;
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 06_scheduler.sql
-DIRPCK_20261203_145220_[SIZE] 1206
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 06_scheduler.sql
+DIRPCK_20261203_153720_[SIZE] 1206
+DIRPCK_20261203_153720_[BEGIN]
 -- Optional, run as package owner after receiving CREATE JOB.
 -- Job is created disabled. Adjust start_date and repeat_interval before enabling.
 whenever oserror exit failure rollback
@@ -855,10 +935,10 @@ begin
 end;
 /
 -- exec sys.dbms_scheduler.enable('STATS_CHECK_DAILY');
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 07_examples.sql
-DIRPCK_20261203_145220_[SIZE] 1928
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 07_examples.sql
+DIRPCK_20261203_153720_[SIZE] 2155
+DIRPCK_20261203_153720_[BEGIN]
 -- Run as package owner in SQL*Plus / SQLcl. Supply exact dictionary names.
 -- @07_examples.sql SH SALES
 whenever oserror exit failure rollback
@@ -876,17 +956,20 @@ end;
 select run_id, status, result_count, error_count from stats_check_runs where run_id = :sc_run;
 
 select severity, check_code, object_type, table_name, partition_name, subpartition_name,
-       index_name, column_name, metric_value, detail, recommendation, suggested_sql
+       index_name, column_name, segment_bytes, segment_mib, segment_count,
+       segment_tablespace, num_rows, blocks, empty_blocks, avg_space, last_analyzed,
+       metric_value, detail, recommendation, suggested_sql
 from v_stats_check_report
 where run_id = :sc_run
 order by case severity when 'ERROR' then 1 when 'CRITICAL' then 2 when 'WARNING' then 3 else 4 end,
-         result_id;
+         segment_bytes desc nulls last, result_id;
 
 undefine sc_target_owner
 undefine sc_target_table
 
 -- The remaining examples are opt-in:
 -- exec pkg_stats_check.check_schema('SH');
+-- exec pkg_stats_check.check_schema('SH', p_detail => 'Y');
 -- exec pkg_stats_check.check_database;
 -- exec pkg_stats_check.check_partitions('SH', 'SALES');
 -- exec pkg_stats_check.check_subpartitions('SH', 'SALES');
@@ -905,10 +988,10 @@ undefine sc_target_table
 -- update stats_check_rules set enabled = 'N' where check_code = 'DML_ACTIVITY';
 -- update stats_check_settings set history_days = 7, event_limit = 50 where settings_id = 1;
 -- commit;
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 08_tests.sql
-DIRPCK_20261203_145220_[SIZE] 7943
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 08_tests.sql
+DIRPCK_20261203_153720_[SIZE] 10480
+DIRPCK_20261203_153720_[BEGIN]
 
 -- Integration tests. Run as package owner in a dedicated test PDB.
 -- Requires default configuration, test table quota and edition supporting partitioning.
@@ -931,6 +1014,7 @@ declare
     l_after date;
     l_rows_before number;
     l_rows_after number;
+    l_segment_bytes number;
 
     procedure expect(p_ok in boolean, p_message in varchar2) is
     begin
@@ -989,6 +1073,10 @@ begin
     pkg_stats_check.check_subpartitions(c_owner, c_table);
     check_status;
     expect_result('MISSING_STATS', 'P_HAS', 'SP_EMPTY');
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and check_code = 'MISSING_STATS' and subpartition_name = 'SP_EMPTY'
+      and num_rows is null and blocks is null and last_analyzed is null;
+    expect(l_count = 1, 'Missing subpartition statistics did not preserve nulls');
     select count(*) into l_count from v_stats_check_report where run_id = l_run and subpartition_name is null;
     expect(l_count = 0, 'Subpartition check included a different level');
 
@@ -1009,6 +1097,18 @@ begin
     expect_result('TABLE_PREFERENCE');
     expect_result('INCREMENTAL_STATE');
     expect_result('STATS_HISTORY');
+    select count(*) into l_count
+    from v_stats_check_report r
+    join sys.dba_tab_statistics s on s.owner = r.owner_name and s.table_name = r.table_name
+        and s.object_type = r.object_type and s.partition_name = r.partition_name
+        and s.subpartition_name = r.subpartition_name
+    where r.run_id = l_run and r.check_code = 'TABLE_STATS_SNAPSHOT'
+      and r.subpartition_name = 'SP_HAS' and r.num_rows = 50
+      and decode(r.blocks, s.blocks, 1, 0) = 1
+      and decode(r.empty_blocks, s.empty_blocks, 1, 0) = 1
+      and decode(r.avg_space, s.avg_space, 1, 0) = 1
+      and r.last_analyzed = s.last_analyzed;
+    expect(l_count = 1, 'Published subpartition snapshot differs from DBA_TAB_STATISTICS');
     pkg_stats_check.check_histograms(c_owner, c_table);
     check_status;
     expect_result('HISTOGRAM');
@@ -1041,6 +1141,31 @@ begin
     check_status;
     expect_result('STATS_LOCKED');
     sys.dbms_stats.unlock_table_stats(c_owner, c_quoted_table);
+
+    sys.dbms_stats.delete_table_stats(c_owner, c_quoted_table, partname => 'SP_HAS');
+    pkg_stats_check.check_subpartitions(c_owner, c_table);
+    check_status;
+    select r.segment_bytes, r.segment_count into l_segment_bytes, l_count
+    from v_stats_check_report r
+    where run_id = l_run and check_code = 'MISSING_STATS' and subpartition_name = 'SP_HAS';
+    select bytes into l_expected from sys.dba_segments
+    where owner = c_owner and segment_name = c_table and partition_name = 'SP_HAS'
+      and segment_type = 'TABLE SUBPARTITION';
+    expect(l_segment_bytes = l_expected and l_count = 1, 'Subpartition allocation differs from DBA_SEGMENTS');
+
+    sys.dbms_stats.delete_table_stats(c_owner, c_quoted_table, partname => 'P_HAS');
+    pkg_stats_check.check_partitions(c_owner, c_table);
+    check_status;
+    select r.segment_bytes, r.segment_count into l_segment_bytes, l_count
+    from v_stats_check_report r
+    where run_id = l_run and check_code = 'MISSING_STATS' and partition_name = 'P_HAS';
+    select sum(s.bytes) into l_expected
+    from sys.dba_segments s
+    join sys.dba_tab_subpartitions p on p.table_owner = s.owner
+        and p.table_name = s.segment_name and p.subpartition_name = s.partition_name
+    where s.owner = c_owner and s.segment_name = c_table
+      and s.segment_type = 'TABLE SUBPARTITION' and p.partition_name = 'P_HAS';
+    expect(l_segment_bytes = l_expected and l_count > 0, 'Composite partition allocation differs from its leaves');
 
     -- Uncommitted caller DML remains invisible to the autonomous check and can be rolled back.
     insert into stats_check_exclusions (owner_name, table_name) values (c_owner, c_table);
@@ -1098,10 +1223,10 @@ exception
 end;
 /
 set define on
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] 09_consumer_grants.sql
-DIRPCK_20261203_145220_[SIZE] 582
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] 09_consumer_grants.sql
+DIRPCK_20261203_153720_[SIZE] 582
+DIRPCK_20261203_153720_[BEGIN]
 -- Optional. As package owner, grant to explicitly selected users or roles.
 -- @09_consumer_grants.sql STATS_OPERATORS STATS_REPORTERS
 whenever oserror exit failure rollback
@@ -1118,10 +1243,10 @@ grant select on stats_check_runs to &sc_reporter;
 
 undefine sc_operator
 undefine sc_reporter
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] README.md
-DIRPCK_20261203_145220_[SIZE] 11013
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] README.md
+DIRPCK_20261203_153720_[SIZE] 13439
+DIRPCK_20261203_153720_[BEGIN]
 # PKG_STATS_CHECK
 
 Diagnose published optimizer statistics in Oracle Database 19c and later. The package reads the data dictionary in the current container and stores results in its own schema. It does not query application tables, flush DML monitoring data, or gather, modify, publish, or lock statistics. `GET_PREFS` and `GET_SYSTEM_STATS` are used for read-only access.
@@ -1164,6 +1289,50 @@ Pass names exactly as stored in the dictionary and use standard binary compariso
 
 Object-specific procedures take the owner and table names. `CHECK_HISTORY` also accepts an owner alone. An explicitly requested object that is excluded or missing produces `ORA-20082` and a failed run record. Invalid argument combinations produce `ORA-20081`.
 
+## Ranking missing statistics by allocated space
+
+For existing installations, grant the package owner direct `SELECT` on
+`SYS.DBA_SEGMENTS` and run `@upgrade_segment_reporting.sql` as the owner.
+New installations receive the grant and columns through the standard scripts.
+Run a new check to capture the segment allocation. Earlier results retain null
+segment fields.
+
+```sql
+select owner_name, table_name, partition_name, subpartition_name, index_owner,
+       index_name, check_code, segment_bytes, segment_mib, segment_count, segment_tablespace
+from v_stats_check_report
+where run_id = :sc_run
+  and check_code in ('MISSING_STATS', 'GLOBAL_STATS_MISSING', 'INDEX_STATS_MISSING')
+order by segment_bytes desc nulls last, result_id;
+```
+
+Allocation comes from `DBA_SEGMENTS` and is captured during the diagnostic run.
+A leaf finding shows its own segment allocation. A table or index finding can
+include all its leaf segments, and a composite partition finding includes its
+subpartition segments. These totals can overlap within a report. A count of
+zero means no matching segment was found. A null count means allocation was
+not collected for that finding. The tablespace is shown when all matched
+segments share one. The reported bytes measure allocated storage, which may
+contain no rows. The mapping covers direct table and index segments and
+excludes LOB, cluster, and auxiliary storage. An index-organized table's
+top index can be represented by an index finding.
+
+## Recorded table statistics
+
+Table-statistics findings preserve `NUM_ROWS`, `BLOCKS`, `EMPTY_BLOCKS`,
+`AVG_SPACE`, and `LAST_ANALYZED` from `DBA_TAB_STATISTICS` at the exact
+table, partition, or subpartition level. Explicit checks with
+`CHECK_TABLE`, `CHECK_PARTITIONS`, or `CHECK_SUBPARTITIONS` also produce
+`TABLE_STATS_SNAPSHOT` entries for published statistics with no stale flag
+or lock. Use `CHECK_SCHEMA(p_owner, p_detail => 'Y')` to include these
+entries across a schema. Disable the rule to suppress the additional entries.
+Default schema checks and database checks omit these entries.
+
+Values represent optimizer statistics at the time of the check. Nulls are
+preserved, and an allocated segment can have null statistics. Segment bytes
+describe allocated storage. The new fields are populated on new runs after
+installation or `@upgrade_segment_reporting.sql`.
+
 ## Interpreting results
 
 - `STALE_STATS` and `INDEX_STATS_STALE` reflect Oracle's `YES` flag when an analysis date is available. The missing and stale index checks skip invisible indexes, unsupported index types, and unusable index levels. The age of a statistic alone does not trigger a warning.
@@ -1188,7 +1357,7 @@ Run `@08_tests.sql` in a dedicated test PDB with the default package configurati
 
 After granting the optional system statistics role, run `exec pkg_stats_check.check_system_stats` and verify that the run is `COMPLETE` with nine `SYSTEM_STAT` rows. Then run `CHECK_SCHEMA` on a test schema and compare the results with the Oracle views. Feature and data availability may vary by environment or edition. Plan-level impact, pending statistics, synopsis completeness, fixed-object statistics, and AWR or ASH data are outside the diagnostic scope.
 
-The package and report views compiled successfully on Oracle Database 26ai Free in `FREEPDB1`. Schema, AutoTask, system statistics, partition, and subpartition checks completed successfully. The full integration suite and Oracle 19c execution have not been verified.
+The package and report views compiled successfully on Oracle Database 26ai Free in `FREEPDB1`. Schema, AutoTask, system statistics, partition, and subpartition checks completed successfully. The integration suite passed in the same PDB from an administrative session targeting the installation schema. Execution on Oracle 19c has not been verified.
 
 ## Oracle documentation
 
@@ -1198,10 +1367,10 @@ The package and report views compiled successfully on Oracle Database 26ai Free 
 - [Partition column statistics and synopsis metadata](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_PART_COL_STATISTICS.html)
 - [Automatic statistics collection history](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/DBA_AUTO_STAT_EXECUTIONS.html)
 - [Code-based access control for PL/SQL packages](https://docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/using-code-based-access-control-definers-rights-and-invokers-rights.html)
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] install.sql
-DIRPCK_20261203_145220_[SIZE] 1598
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] install.sql
+DIRPCK_20261203_153720_[SIZE] 1598
+DIRPCK_20261203_153720_[BEGIN]
 -- Run from a fresh SQL*Plus / SQLcl session as the package owner.
 whenever oserror exit failure rollback
 whenever sqlerror exit sql.sqlcode rollback
@@ -1244,10 +1413,10 @@ end;
 /
 prompt PKG_STATS_CHECK installation complete.
 set define on
-DIRPCK_20261203_145220_[END]
-DIRPCK_20261203_145220_[FILE] uninstall.sql
-DIRPCK_20261203_145220_[SIZE] 738
-DIRPCK_20261203_145220_[BEGIN]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] uninstall.sql
+DIRPCK_20261203_153720_[SIZE] 738
+DIRPCK_20261203_153720_[BEGIN]
 -- Destructive: drops the package, configuration and all historical results.
 -- Run only as the installation owner in the target container.
 whenever oserror exit failure rollback
@@ -1269,4 +1438,57 @@ drop table stats_check_runs purge;
 drop table stats_check_rules purge;
 drop table stats_check_exclusions purge;
 drop table stats_check_settings purge;
-DIRPCK_20261203_145220_[END]
+DIRPCK_20261203_153720_[END]
+DIRPCK_20261203_153720_[FILE] upgrade_segment_reporting.sql
+DIRPCK_20261203_153720_[SIZE] 1881
+DIRPCK_20261203_153720_[BEGIN]
+-- As SYS in the target PDB, first grant SELECT ON SYS.DBA_SEGMENTS to the package owner.
+-- Then run this script in SQL*Plus / SQLcl as the package owner.
+-- Adds segment allocation and table statistics fields to an existing installation.
+whenever oserror exit failure rollback
+whenever sqlerror exit sql.sqlcode rollback
+set define off
+
+declare
+    procedure add_column_if_missing(p_name varchar2, p_type varchar2) is
+        l_count number;
+    begin
+        select count(*) into l_count from user_tab_columns
+        where table_name = 'STATS_CHECK_RESULTS' and column_name = p_name;
+        if l_count = 0 then
+            execute immediate 'alter table stats_check_results add (' || p_name || ' ' || p_type || ')';
+        end if;
+    end;
+begin
+    add_column_if_missing('SEGMENT_BYTES', 'number');
+    add_column_if_missing('SEGMENT_COUNT', 'number');
+    add_column_if_missing('SEGMENT_TABLESPACE', 'varchar2(128 byte)');
+    add_column_if_missing('NUM_ROWS', 'number');
+    add_column_if_missing('BLOCKS', 'number');
+    add_column_if_missing('EMPTY_BLOCKS', 'number');
+    add_column_if_missing('AVG_SPACE', 'number');
+    add_column_if_missing('LAST_ANALYZED', 'date');
+end;
+/
+insert into stats_check_rules (check_code, enabled, severity)
+select 'TABLE_STATS_SNAPSHOT', 'Y', 'INFO' from dual
+where not exists (select 1 from stats_check_rules where check_code = 'TABLE_STATS_SNAPSHOT');
+commit;
+
+@@04_package_body.sql
+@@05_views.sql
+
+declare
+    l_count number;
+begin
+    select count(*) into l_count from user_objects
+    where status = 'VALID'
+      and ((object_name = 'PKG_STATS_CHECK' and object_type = 'PACKAGE BODY')
+        or (object_name = 'V_STATS_CHECK_REPORT' and object_type = 'VIEW'));
+    if l_count <> 2 then
+        raise_application_error(-20085, 'Segment reporting upgrade did not compile. Review compiler errors.');
+    end if;
+end;
+/
+set define on
+DIRPCK_20261203_153720_[END]

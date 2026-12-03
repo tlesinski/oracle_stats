@@ -20,6 +20,7 @@ declare
     l_after date;
     l_rows_before number;
     l_rows_after number;
+    l_segment_bytes number;
 
     procedure expect(p_ok in boolean, p_message in varchar2) is
     begin
@@ -78,6 +79,10 @@ begin
     pkg_stats_check.check_subpartitions(c_owner, c_table);
     check_status;
     expect_result('MISSING_STATS', 'P_HAS', 'SP_EMPTY');
+    select count(*) into l_count from v_stats_check_report
+    where run_id = l_run and check_code = 'MISSING_STATS' and subpartition_name = 'SP_EMPTY'
+      and num_rows is null and blocks is null and last_analyzed is null;
+    expect(l_count = 1, 'Missing subpartition statistics did not preserve nulls');
     select count(*) into l_count from v_stats_check_report where run_id = l_run and subpartition_name is null;
     expect(l_count = 0, 'Subpartition check included a different level');
 
@@ -98,6 +103,18 @@ begin
     expect_result('TABLE_PREFERENCE');
     expect_result('INCREMENTAL_STATE');
     expect_result('STATS_HISTORY');
+    select count(*) into l_count
+    from v_stats_check_report r
+    join sys.dba_tab_statistics s on s.owner = r.owner_name and s.table_name = r.table_name
+        and s.object_type = r.object_type and s.partition_name = r.partition_name
+        and s.subpartition_name = r.subpartition_name
+    where r.run_id = l_run and r.check_code = 'TABLE_STATS_SNAPSHOT'
+      and r.subpartition_name = 'SP_HAS' and r.num_rows = 50
+      and decode(r.blocks, s.blocks, 1, 0) = 1
+      and decode(r.empty_blocks, s.empty_blocks, 1, 0) = 1
+      and decode(r.avg_space, s.avg_space, 1, 0) = 1
+      and r.last_analyzed = s.last_analyzed;
+    expect(l_count = 1, 'Published subpartition snapshot differs from DBA_TAB_STATISTICS');
     pkg_stats_check.check_histograms(c_owner, c_table);
     check_status;
     expect_result('HISTOGRAM');
@@ -130,6 +147,31 @@ begin
     check_status;
     expect_result('STATS_LOCKED');
     sys.dbms_stats.unlock_table_stats(c_owner, c_quoted_table);
+
+    sys.dbms_stats.delete_table_stats(c_owner, c_quoted_table, partname => 'SP_HAS');
+    pkg_stats_check.check_subpartitions(c_owner, c_table);
+    check_status;
+    select r.segment_bytes, r.segment_count into l_segment_bytes, l_count
+    from v_stats_check_report r
+    where run_id = l_run and check_code = 'MISSING_STATS' and subpartition_name = 'SP_HAS';
+    select bytes into l_expected from sys.dba_segments
+    where owner = c_owner and segment_name = c_table and partition_name = 'SP_HAS'
+      and segment_type = 'TABLE SUBPARTITION';
+    expect(l_segment_bytes = l_expected and l_count = 1, 'Subpartition allocation differs from DBA_SEGMENTS');
+
+    sys.dbms_stats.delete_table_stats(c_owner, c_quoted_table, partname => 'P_HAS');
+    pkg_stats_check.check_partitions(c_owner, c_table);
+    check_status;
+    select r.segment_bytes, r.segment_count into l_segment_bytes, l_count
+    from v_stats_check_report r
+    where run_id = l_run and check_code = 'MISSING_STATS' and partition_name = 'P_HAS';
+    select sum(s.bytes) into l_expected
+    from sys.dba_segments s
+    join sys.dba_tab_subpartitions p on p.table_owner = s.owner
+        and p.table_name = s.segment_name and p.subpartition_name = s.partition_name
+    where s.owner = c_owner and s.segment_name = c_table
+      and s.segment_type = 'TABLE SUBPARTITION' and p.partition_name = 'P_HAS';
+    expect(l_segment_bytes = l_expected and l_count > 0, 'Composite partition allocation differs from its leaves');
 
     -- Uncommitted caller DML remains invisible to the autonomous check and can be rolled back.
     insert into stats_check_exclusions (owner_name, table_name) values (c_owner, c_table);

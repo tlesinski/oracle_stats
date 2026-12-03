@@ -6,6 +6,7 @@ set define on
 define sc_owner = &1
 
 grant create session, create table, create view, create procedure to &sc_owner;
+grant select on sys.dba_segments to &sc_owner;
 grant select on sys.dba_tables to &sc_owner;
 grant select on sys.dba_users to &sc_owner;
 grant select on sys.dba_external_tables to &sc_owner;

@@ -74,12 +74,14 @@ create or replace package body pkg_stats_check as
             when 'TABLE_STATS' then
                 insert into stats_check_results (
                     run_id, check_code, severity, recommendation, object_type,
-                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail)
+                    owner_name, table_name, partition_name, subpartition_name, observed_date, metric_value, detail,
+                    num_rows, blocks, empty_blocks, avg_space, last_analyzed)
                 select l_run, r.check_code, r.severity, r.recommendation, s.object_type,
                        t.owner, t.table_name, s.partition_name, s.subpartition_name,
                        s.last_analyzed, s.num_rows,
                        'Rows=' || s.num_rows || '; stale=' || s.stale_stats ||
-                       '; global_stats=' || s.global_stats || '; lock=' || s.stattype_locked
+                       '; global_stats=' || s.global_stats || '; lock=' || s.stattype_locked,
+                       s.num_rows, s.blocks, s.empty_blocks, s.avg_space, s.last_analyzed
                 from v_stats_check_targets t
                 join sys.dba_tab_statistics s on s.owner = t.owner and s.table_name = t.table_name
                 join stats_check_rules r on r.enabled = 'Y'
@@ -96,7 +98,63 @@ create or replace package body pkg_stats_check as
                           and r.check_code = case when s.stattype_locked is null then 'STALE_STATS'
                                                  else 'LOCKED_STALE_STATS' end)
                       or (r.check_code = 'STATS_LOCKED' and s.stattype_locked is not null)
+                      or (r.check_code = 'TABLE_STATS_SNAPSHOT'
+                          and (l_scope in ('TABLE','PARTITIONS','SUBPARTITIONS')
+                               or (l_scope = 'SCHEMA' and p_detail = 'Y'))
+                          and (s.last_analyzed is not null or s.num_rows is not null)
+                          and nvl(s.stale_stats, 'UNKNOWN') <> 'YES'
+                          and s.stattype_locked is null)
                   );
+            when 'SEGMENTS' then
+                merge into stats_check_results d
+                using (
+                    with findings as (
+                        select result_id, object_type, owner_name, table_name,
+                               index_owner, index_name, partition_name, subpartition_name
+                        from stats_check_results
+                        where run_id = l_run
+                          and check_code in ('MISSING_STATS','GLOBAL_STATS_MISSING','INDEX_STATS_MISSING')
+                    ), allocation as (
+                        select f.result_id, sum(s.bytes) segment_bytes, count(*) segment_count,
+                               case when count(distinct s.tablespace_name) = 1
+                                    then min(s.tablespace_name) end segment_tablespace
+                        from findings f
+                        join sys.dba_segments s
+                          on s.owner = coalesce(f.index_owner, f.owner_name)
+                         and s.segment_name = coalesce(f.index_name, f.table_name)
+                        where (f.object_type = 'TABLE' and
+                               s.segment_type in ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION'))
+                           or (f.object_type = 'INDEX' and
+                               s.segment_type in ('INDEX', 'INDEX PARTITION', 'INDEX SUBPARTITION'))
+                           or (f.object_type = 'PARTITION' and
+                               ((s.segment_type = 'TABLE PARTITION' and s.partition_name = f.partition_name)
+                                or (s.segment_type = 'TABLE SUBPARTITION' and exists (
+                                    select 1 from sys.dba_tab_subpartitions p
+                                    where p.table_owner = f.owner_name and p.table_name = f.table_name
+                                      and p.partition_name = f.partition_name
+                                      and p.subpartition_name = s.partition_name
+                                ))))
+                           or (f.object_type = 'INDEX_PARTITION' and
+                               ((s.segment_type = 'INDEX PARTITION' and s.partition_name = f.partition_name)
+                                or (s.segment_type = 'INDEX SUBPARTITION' and exists (
+                                    select 1 from sys.dba_ind_subpartitions p
+                                    where p.index_owner = f.index_owner and p.index_name = f.index_name
+                                      and p.partition_name = f.partition_name
+                                      and p.subpartition_name = s.partition_name
+                                ))))
+                           or (f.object_type = 'SUBPARTITION' and s.segment_type = 'TABLE SUBPARTITION'
+                               and s.partition_name = f.subpartition_name)
+                           or (f.object_type = 'INDEX_SUBPARTITION' and s.segment_type = 'INDEX SUBPARTITION'
+                               and s.partition_name = f.subpartition_name)
+                        group by f.result_id
+                    )
+                    select f.result_id, a.segment_bytes, nvl(a.segment_count, 0) segment_count,
+                           a.segment_tablespace
+                    from findings f left join allocation a on a.result_id = f.result_id
+                ) a
+                on (d.result_id = a.result_id)
+                when matched then update set d.segment_bytes = a.segment_bytes,
+                    d.segment_count = a.segment_count, d.segment_tablespace = a.segment_tablespace;
             when 'DML' then
                 insert into stats_check_results (
                     run_id, check_code, severity, recommendation, object_type,
@@ -505,6 +563,15 @@ create or replace package body pkg_stats_check as
         end if;
         if l_scope in ('DATABASE','SYSTEM_STATS') and rule_enabled('SYSTEM_STAT') then
             check_phase('SYSTEM_STATS');
+        end if;
+
+        if l_scope in ('DATABASE','SCHEMA','TABLE','PARTITIONS','SUBPARTITIONS','INDEXES') then
+            select count(*) into l_found from stats_check_results
+            where run_id = l_run and rownum = 1
+              and check_code in ('MISSING_STATS','GLOBAL_STATS_MISSING','INDEX_STATS_MISSING');
+            if l_found > 0 then
+                check_phase('SEGMENTS');
+            end if;
         end if;
 
         finish_run(case when l_errors = 0 then 'COMPLETE'
